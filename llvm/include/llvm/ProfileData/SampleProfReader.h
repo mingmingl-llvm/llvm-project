@@ -688,10 +688,12 @@ public:
   /// Create a sample profile reader appropriate to the file format.
   /// Create a remapper underlying if RemapFilename is not empty.
   /// Parameter P specifies the FSDiscriminatorPass.
+  /// When UseContextCache is true, ExtBinary readers share immutable file
+  /// buffers on \p C across passes.
   LLVM_ABI static ErrorOr<std::unique_ptr<SampleProfileReader>>
   create(StringRef Filename, LLVMContext &C, vfs::FileSystem &FS,
          FSDiscriminatorPass P = FSDiscriminatorPass::Base,
-         StringRef RemapFilename = "");
+         StringRef RemapFilename = "", bool UseContextCache = false);
 
   /// Create a sample profile reader from the supplied memory buffer.
   /// Create a remapper underlying if RemapFilename is not empty.
@@ -1159,6 +1161,8 @@ private:
 /// commonly used sections of a profile in extensible binary format. It is
 /// possible to define other types of profile inherited from
 /// SampleProfileReaderExtBinaryBase/SampleProfileWriterExtBinaryBase.
+struct ExtBinaryProfileCacheEntry;
+
 class LLVM_ABI SampleProfileReaderExtBinaryBase
     : public SampleProfileReaderBinary {
 private:
@@ -1168,6 +1172,8 @@ private:
                                     uint64_t &DecompressBufSize);
 
   BumpPtrAllocator Allocator;
+  /// Non-owning pointer to the LLVMContext-owned cache entry for this file.
+  ExtBinaryProfileCacheEntry *SharedCache = nullptr;
 
 protected:
   std::vector<SecHdrTableEntry> SecHdrTable;
@@ -1223,6 +1229,11 @@ public:
                                    LLVMContext &C, SampleProfileFormat Format)
       : SampleProfileReaderBinary(std::move(B), C, Format) {
     FuncOffsetTable.emplace(InMemoryMode);
+  }
+
+  /// Attach a non-owning pointer to the LLVMContext-scoped cache entry.
+  void setSharedCache(ExtBinaryProfileCacheEntry *Cache) {
+    SharedCache = Cache;
   }
 
   /// Read sample profiles in extensible format from the associated file.

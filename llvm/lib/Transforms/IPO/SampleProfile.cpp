@@ -1896,7 +1896,8 @@ bool SampleProfileLoader::doInitialization(Module &M,
       SampleProfileLoaderPass::getInlineOptions(Ctx.getLibraryOptions(), {});
 
   auto ReaderOrErr = SampleProfileReader::create(
-      Filename, Ctx, *FS, FSDiscriminatorPass::Base, RemappingFilename);
+      Filename, Ctx, *FS, FSDiscriminatorPass::Base, RemappingFilename,
+      /*UseContextCache=*/true);
   if (std::error_code EC = ReaderOrErr.getError()) {
     std::string Msg = "Could not open profile: " + EC.message();
     Ctx.diagnose(DiagnosticInfoSampleProfile(Filename, Msg));
