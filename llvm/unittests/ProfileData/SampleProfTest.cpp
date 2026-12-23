@@ -1466,6 +1466,9 @@ TEST_F(SampleProfTest, ContextCacheExtBinary) {
 
   SampleProfileMap Profiles;
   Profiles[FooSamples.getContext()] = FooSamples;
+  ProfileSymbolList List;
+  List.add("zoo", true);
+  Writer->setProfileSymbolList(&List);
   ASSERT_TRUE(NoError(Writer->write(Profiles)));
   Writer->getOutputStream().flush();
   FunctionSamples::ProfileIsFS = false;
@@ -1485,11 +1488,16 @@ TEST_F(SampleProfTest, ContextCacheExtBinary) {
     Reader1->setModule(&M);
     ASSERT_TRUE(NoError(Reader1->read()));
     EXPECT_TRUE(Reader1->contains("foo"));
+    std::unique_ptr<ProfileSymbolList> ReadList =
+        Reader1->getProfileSymbolList();
+    ASSERT_NE(ReadList, nullptr);
+    EXPECT_TRUE(ReadList->contains("zoo"));
     const FunctionSamples *Read1 = Reader1->getSamplesFor("foo");
     ASSERT_NE(Read1, nullptr);
     EXPECT_EQ(Read1->getTotalSamples(), 7711u);
   }
 
+  // Reader1 is destroyed; Pass1 reader replays from LLVMContext's cache.
   auto Reader2OrErr = SampleProfileReader::create(
       ProfileFile.path(), Context, *vfs::getRealFileSystem(),
       FSDiscriminatorPass::Pass1, "", /*UseContextCache=*/true);
@@ -1498,7 +1506,9 @@ TEST_F(SampleProfTest, ContextCacheExtBinary) {
   EXPECT_EQ(Buf1Start, Reader2->getBuffer()->getBufferStart());
   Reader2->setModule(&M);
   ASSERT_TRUE(NoError(Reader2->read()));
+  EXPECT_TRUE(Reader2->profileIsFS());
   EXPECT_TRUE(Reader2->contains("foo"));
+  EXPECT_GT(Reader2->getSummary().getTotalCount(), 0u);
   const FunctionSamples *Read2 = Reader2->getSamplesFor("foo");
   ASSERT_NE(Read2, nullptr);
   EXPECT_EQ(Read2->getTotalSamples(), 7711u);

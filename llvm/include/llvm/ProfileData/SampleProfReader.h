@@ -1014,8 +1014,16 @@ protected:
   /// Points to the end of the buffer.
   const uint8_t *End = nullptr;
 
-  /// Function name table.
-  std::unique_ptr<SampleProfileNameTable> NameTable;
+  /// Function name table. OwnedNameTable owns locally parsed tables; NameTable
+  /// is a non-owning raw pointer to either OwnedNameTable or the
+  /// LLVMContext-owned cache entry.
+  std::unique_ptr<SampleProfileNameTable> OwnedNameTable;
+  const SampleProfileNameTable *NameTable = nullptr;
+
+  void setOwnedNameTable(std::unique_ptr<SampleProfileNameTable> Table) {
+    OwnedNameTable = std::move(Table);
+    NameTable = OwnedNameTable.get();
+  }
 
   /// CSNameTable is used to save full context vectors. It is the backing buffer
   /// for SampleContextFrames.
@@ -1023,8 +1031,10 @@ protected:
 
   /// Table to cache MD5 values of sample contexts corresponding to
   /// readSampleContextFromTable(), used to index into Profiles or
-  /// FuncOffsetTable.
-  std::vector<uint64_t> MD5SampleContextTable;
+  /// FuncOffsetTable. MD5SampleContextTablePtr points to either
+  /// OwnedMD5SampleContextTable or the cached vector owned by LLVMContext.
+  std::vector<uint64_t> OwnedMD5SampleContextTable;
+  std::vector<uint64_t> *MD5SampleContextTablePtr = &OwnedMD5SampleContextTable;
 
   /// The starting address of the table of MD5 values of sample contexts. For
   /// fixed length MD5 non-CS profile it is same as MD5NameMemStart because
@@ -1168,10 +1178,19 @@ class LLVM_ABI SampleProfileReaderExtBinaryBase
 private:
   std::error_code decompressSection(const uint8_t *SecStart,
                                     const uint64_t SecSize,
+                                    BumpPtrAllocator &Alloc,
                                     const uint8_t *&DecompressBuf,
                                     uint64_t &DecompressBufSize);
+  std::optional<std::error_code> tryReadFromCache();
+  void populateCache(ArrayRef<uint8_t> SummaryRange, bool SummaryIsPartial,
+                     ArrayRef<uint8_t> FuncMetadataRange, bool HasFlatSection,
+                     bool HasProfileSymbolList);
 
   BumpPtrAllocator Allocator;
+  /// Separate allocator for SecProfileSymbolList so moving Allocator into
+  /// SharedCache does not pin symbol-list bytes in LLVMContext while keeping
+  /// ProfSymList valid for the lifetime of this reader.
+  BumpPtrAllocator SymbolListAllocator;
   /// Non-owning pointer to the LLVMContext-owned cache entry for this file.
   ExtBinaryProfileCacheEntry *SharedCache = nullptr;
 
@@ -1213,9 +1232,12 @@ protected:
   std::unique_ptr<ProfileSymbolList> ProfSymList;
 
   /// The table mapping from a function context's MD5 to the offset of its
-  /// FunctionSample towards file start.
+  /// FunctionSample towards file start. OwnedFuncOffsetTable owns locally
+  /// parsed tables; FuncOffsetTable is a non-owning raw pointer to either
+  /// OwnedFuncOffsetTable or the LLVMContext-owned cache entry.
   /// At most one of FuncOffsetTable and FuncOffsetList is populated.
-  std::optional<SampleProfileFuncOffsetTable> FuncOffsetTable;
+  std::unique_ptr<SampleProfileFuncOffsetTable> OwnedFuncOffsetTable;
+  const SampleProfileFuncOffsetTable *FuncOffsetTable = nullptr;
 
   /// The list version of FuncOffsetTable. This is used if every entry is
   /// being accessed.
@@ -1228,7 +1250,9 @@ public:
   SampleProfileReaderExtBinaryBase(std::unique_ptr<MemoryBuffer> B,
                                    LLVMContext &C, SampleProfileFormat Format)
       : SampleProfileReaderBinary(std::move(B), C, Format) {
-    FuncOffsetTable.emplace(InMemoryMode);
+    OwnedFuncOffsetTable =
+        std::make_unique<SampleProfileFuncOffsetTable>(InMemoryMode);
+    FuncOffsetTable = OwnedFuncOffsetTable.get();
   }
 
   /// Attach a non-owning pointer to the LLVMContext-scoped cache entry.
