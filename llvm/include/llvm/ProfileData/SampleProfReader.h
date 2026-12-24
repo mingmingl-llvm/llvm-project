@@ -1031,10 +1031,10 @@ protected:
 
   /// Table to cache MD5 values of sample contexts corresponding to
   /// readSampleContextFromTable(), used to index into Profiles or
-  /// FuncOffsetTable. MD5SampleContextTablePtr points to either
-  /// OwnedMD5SampleContextTable or the cached vector owned by LLVMContext.
-  std::vector<uint64_t> OwnedMD5SampleContextTable;
-  std::vector<uint64_t> *MD5SampleContextTablePtr = &OwnedMD5SampleContextTable;
+  /// FuncOffsetTable.
+  std::vector<uint64_t> MD5SampleContextTable;
+  /// Non-owning pointer to LLVMContext's cached MD5 table when borrowing.
+  std::vector<uint64_t> *CachedMD5Table = nullptr;
 
   /// The starting address of the table of MD5 values of sample contexts. For
   /// fixed length MD5 non-CS profile it is same as MD5NameMemStart because
@@ -1183,8 +1183,8 @@ private:
                                     uint64_t &DecompressBufSize);
   std::optional<std::error_code> tryReadFromCache();
   void populateCache(ArrayRef<uint8_t> SummaryRange, bool SummaryIsPartial,
-                     ArrayRef<uint8_t> FuncMetadataRange, bool HasFlatSection,
-                     bool HasProfileSymbolList);
+                     ArrayRef<uint8_t> FuncMetadataRange);
+  void bindCachedTables();
 
   BumpPtrAllocator Allocator;
   /// Separate allocator for SecProfileSymbolList so moving Allocator into

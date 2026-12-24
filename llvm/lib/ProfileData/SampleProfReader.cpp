@@ -815,9 +815,10 @@ SampleProfileReaderBinary::readSampleContextFromTable() {
   // compute the context's hash value if it is being referenced for the first
   // time.
   if (Hash == 0) {
-    assert(MD5SampleContextStart == MD5SampleContextTablePtr->data());
+    auto &MD5Table = CachedMD5Table ? *CachedMD5Table : MD5SampleContextTable;
+    assert(MD5SampleContextStart == MD5Table.data());
     Hash = Context.getHashCode();
-    support::endian::write64le(&(*MD5SampleContextTablePtr)[Idx], Hash);
+    support::endian::write64le(&MD5Table[Idx], Hash);
   }
   return std::make_pair(Context, Hash);
 }
@@ -1576,6 +1577,15 @@ std::error_code SampleProfileReaderExtBinaryBase::decompressSection(
   return sampleprof_error::success;
 }
 
+void SampleProfileReaderExtBinaryBase::bindCachedTables() {
+  OwnedNameTable.reset();
+  NameTable = SharedCache->NameTable.get();
+  CachedMD5Table = &SharedCache->MD5SampleContextTable;
+  MD5SampleContextStart = SharedCache->MD5SampleContextStart;
+  OwnedFuncOffsetTable.reset();
+  FuncOffsetTable = SharedCache->FuncOffsetTable.get();
+}
+
 std::optional<std::error_code>
 SampleProfileReaderExtBinaryBase::tryReadFromCache() {
   if (!SharedCache || !SharedCache->Populated || !M || Remapper)
@@ -1589,44 +1599,42 @@ SampleProfileReaderExtBinaryBase::tryReadFromCache() {
       MaskedBitFrom == getFSPassBitEnd(FSDiscriminatorPass::Base))
     return std::nullopt;
 
+  auto runOnRange = [&](ArrayRef<uint8_t> Range, auto Fn) {
+    Data = Range.data();
+    End = Data + Range.size();
+    return Fn();
+  };
+
   if (!SharedCache->SummaryRange.empty()) {
-    Data = SharedCache->SummaryRange.data();
-    End = Data + SharedCache->SummaryRange.size();
-    if (std::error_code EC = readSummary())
+    if (std::error_code EC =
+            runOnRange(SharedCache->SummaryRange, [&] { return readSummary(); }))
       return EC;
     if (SharedCache->SummaryIsPartial)
       Summary->setPartialProfile(true);
   }
 
-  ProfileIsFS = SharedCache->ProfileIsFS;
-  FunctionSamples::ProfileIsFS = ProfileIsFS;
+  ProfileIsFS = FunctionSamples::ProfileIsFS = SharedCache->ProfileIsFS;
   ProfileIsMD5 = SharedCache->ProfileIsMD5;
-  ProfileIsPreInlined = SharedCache->ProfileIsPreInlined;
-  FunctionSamples::ProfileIsPreInlined = ProfileIsPreInlined;
+  ProfileIsPreInlined = FunctionSamples::ProfileIsPreInlined =
+      SharedCache->ProfileIsPreInlined;
   FunctionSamples::HasUniqSuffix = SharedCache->HasUniqSuffix;
   ReadVTableProf = SharedCache->ReadVTableProf;
+  bindCachedTables();
 
-  // Borrow non-owning pointers directly from LLVMContext's cache entry.
-  OwnedNameTable.reset();
-  NameTable = SharedCache->NameTable.get();
-  MD5SampleContextTablePtr = &SharedCache->MD5SampleContextTable;
-  MD5SampleContextStart = SharedCache->MD5SampleContextStart;
-  OwnedFuncOffsetTable.reset();
-  FuncOffsetTable = SharedCache->FuncOffsetTable.get();
-
-  Data = SharedCache->ProfileRange.data();
-  End = Data + SharedCache->ProfileRange.size();
-  ProfileSecRange = {Data, End, SharedCache->ProfileIsComposite};
-  if (std::error_code EC = readFuncProfiles())
+  ProfileSecRange = {SharedCache->ProfileRange.data(),
+                     SharedCache->ProfileRange.data() +
+                         SharedCache->ProfileRange.size(),
+                     SharedCache->ProfileIsComposite};
+  if (std::error_code EC = runOnRange(SharedCache->ProfileRange,
+                                      [&] { return readFuncProfiles(); }))
     return EC;
 
   if (!SharedCache->FuncMetadataRange.empty()) {
-    ProfileIsProbeBased = SharedCache->ProfileIsProbeBased;
-    FunctionSamples::ProfileIsProbeBased = ProfileIsProbeBased;
+    ProfileIsProbeBased = FunctionSamples::ProfileIsProbeBased =
+        SharedCache->ProfileIsProbeBased;
     ProfileHasAttribute = SharedCache->ProfileHasAttribute;
-    Data = SharedCache->FuncMetadataRange.data();
-    End = Data + SharedCache->FuncMetadataRange.size();
-    if (std::error_code EC = readFuncMetadata())
+    if (std::error_code EC = runOnRange(SharedCache->FuncMetadataRange,
+                                        [&] { return readFuncMetadata(); }))
       return EC;
   }
 
@@ -1635,13 +1643,51 @@ SampleProfileReaderExtBinaryBase::tryReadFromCache() {
 
 void SampleProfileReaderExtBinaryBase::populateCache(
     ArrayRef<uint8_t> SummaryRange, bool SummaryIsPartial,
-    ArrayRef<uint8_t> FuncMetadataRange, bool HasFlatSection,
-    bool HasProfileSymbolList) {
+    ArrayRef<uint8_t> FuncMetadataRange) {
+  if (!SharedCache || SharedCache->Populated || !ProfileIsFS || ProfileIsCS ||
+      Remapper || !M || !OwnedNameTable || !OwnedFuncOffsetTable)
+    return;
+
+  unsigned NumNames = 0, NumOffsets = 0, NumProfiles = 0;
+  bool HasFlatSection = false, HasProfileSymbolList = false;
+  for (const auto &Entry : SecHdrTable) {
+    if (!Entry.Size)
+      continue;
+    if (hasSecFlag(Entry, SecCommonFlags::SecFlagFlat)) {
+      HasFlatSection = true;
+      if (SkipFlatProf)
+        continue;
+    }
+    switch (Entry.Type) {
+    case SecProfSummary:
+    case SecFuncMetadata:
+      break;
+    case SecNameTable:
+      ++NumNames;
+      break;
+    case SecFuncOffsetTable:
+    case SecCompositeFuncOffsetTable:
+      ++NumOffsets;
+      break;
+    case SecLBRProfile:
+    case SecCompositeProfile:
+      ++NumProfiles;
+      break;
+    case SecProfileSymbolList:
+      HasProfileSymbolList = true;
+      break;
+    default:
+      return;
+    }
+  }
+  if (NumNames != 1 || NumOffsets != 1 || NumProfiles != 1)
+    return;
+
   bool StartPointsToOwnedVec =
-      MD5SampleContextStart == OwnedMD5SampleContextTable.data();
+      MD5SampleContextStart == MD5SampleContextTable.data();
   SharedCache->Allocator = std::move(Allocator);
   SharedCache->NameTable = std::move(OwnedNameTable);
-  SharedCache->MD5SampleContextTable = std::move(OwnedMD5SampleContextTable);
+  SharedCache->MD5SampleContextTable = std::move(MD5SampleContextTable);
   SharedCache->MD5SampleContextStart =
       StartPointsToOwnedVec ? SharedCache->MD5SampleContextTable.data()
                             : MD5SampleContextStart;
@@ -1665,12 +1711,7 @@ void SampleProfileReaderExtBinaryBase::populateCache(
   SharedCache->SkippedFlatProf = SkipFlatProf;
   SharedCache->HasProfileSymbolList = HasProfileSymbolList;
   SharedCache->Populated = true;
-
-  // Repoint this reader's non-owning pointers to the newly populated cache.
-  NameTable = SharedCache->NameTable.get();
-  MD5SampleContextTablePtr = &SharedCache->MD5SampleContextTable;
-  MD5SampleContextStart = SharedCache->MD5SampleContextStart;
-  FuncOffsetTable = SharedCache->FuncOffsetTable.get();
+  bindCachedTables();
 }
 
 std::error_code SampleProfileReaderExtBinaryBase::readImpl() {
@@ -1679,27 +1720,17 @@ std::error_code SampleProfileReaderExtBinaryBase::readImpl() {
 
   const uint8_t *BufStart =
       reinterpret_cast<const uint8_t *>(Buffer->getBufferStart());
-  ArrayRef<uint8_t> SummaryRange;
+  ArrayRef<uint8_t> SummaryRange, FuncMetadataRange;
   bool SummaryIsPartial = false;
-  ArrayRef<uint8_t> FuncMetadataRange;
-  unsigned NumNameTables = 0;
-  unsigned NumFuncOffsetTables = 0;
-  unsigned NumProfileSections = 0;
-  bool HasFlatSection = false;
-  bool HasProfileSymbolList = false;
-  bool HasUnsupportedCacheSection = false;
 
   for (auto &Entry : SecHdrTable) {
     // Skip empty section.
     if (!Entry.Size)
       continue;
 
-    if (hasSecFlag(Entry, SecCommonFlags::SecFlagFlat)) {
-      HasFlatSection = true;
-      // Skip sections without inlined functions when SkipFlatProf is true.
-      if (SkipFlatProf)
-        continue;
-    }
+    // Skip sections without inlined functions when SkipFlatProf is true.
+    if (SkipFlatProf && hasSecFlag(Entry, SecCommonFlags::SecFlagFlat))
+      continue;
 
     const uint8_t *SecStart = BufStart + Entry.Offset;
     uint64_t SecSize = Entry.Size;
@@ -1730,31 +1761,11 @@ std::error_code SampleProfileReaderExtBinaryBase::readImpl() {
     if (Data != SecStart + SecSize)
       return sampleprof_error::malformed;
 
-    switch (Entry.Type) {
-    case SecProfSummary:
+    if (Entry.Type == SecProfSummary) {
       SummaryRange = ArrayRef<uint8_t>(SecStart, SecSize);
       SummaryIsPartial = hasSecFlag(Entry, SecProfSummaryFlags::SecFlagPartial);
-      break;
-    case SecNameTable:
-      ++NumNameTables;
-      break;
-    case SecFuncOffsetTable:
-    case SecCompositeFuncOffsetTable:
-      ++NumFuncOffsetTables;
-      break;
-    case SecLBRProfile:
-    case SecCompositeProfile:
-      ++NumProfileSections;
-      break;
-    case SecFuncMetadata:
+    } else if (Entry.Type == SecFuncMetadata) {
       FuncMetadataRange = ArrayRef<uint8_t>(SecStart, SecSize);
-      break;
-    case SecProfileSymbolList:
-      HasProfileSymbolList = true;
-      break;
-    default:
-      HasUnsupportedCacheSection = true;
-      break;
     }
 
     // Change the pointee of 'Data' from DecompressBuf to original Buffer.
@@ -1764,13 +1775,7 @@ std::error_code SampleProfileReaderExtBinaryBase::readImpl() {
     }
   }
 
-  if (SharedCache && !SharedCache->Populated && ProfileIsFS && !ProfileIsCS &&
-      !Remapper && M && !HasUnsupportedCacheSection && NumNameTables == 1 &&
-      NumFuncOffsetTables == 1 && NumProfileSections == 1 && OwnedNameTable &&
-      OwnedFuncOffsetTable)
-    populateCache(SummaryRange, SummaryIsPartial, FuncMetadataRange,
-                  HasFlatSection, HasProfileSymbolList);
-
+  populateCache(SummaryRange, SummaryIsPartial, FuncMetadataRange);
   return sampleprof_error::success;
 }
 
@@ -1800,15 +1805,14 @@ std::error_code SampleProfileReaderBinary::readNameTable() {
   std::vector<FunctionId> TableVec;
   TableVec.reserve(*Size);
   if (!ProfileIsCS) {
-    OwnedMD5SampleContextTable.clear();
-    MD5SampleContextTablePtr = &OwnedMD5SampleContextTable;
+    MD5SampleContextTable.clear();
     if (UseMD5)
-      OwnedMD5SampleContextTable.reserve(*Size);
+      MD5SampleContextTable.reserve(*Size);
     else
       // If we are using strings, delay MD5 computation since only a portion of
       // names are used by top level functions. Use 0 to indicate MD5 value is
       // to be calculated as no known string has a MD5 value of 0.
-      OwnedMD5SampleContextTable.resize(*Size);
+      MD5SampleContextTable.resize(*Size);
   }
   for (size_t I = 0; I < *Size; ++I) {
     auto Name(readString());
@@ -1817,13 +1821,13 @@ std::error_code SampleProfileReaderBinary::readNameTable() {
     if (UseMD5) {
       FunctionId FID(*Name);
       if (!ProfileIsCS)
-        OwnedMD5SampleContextTable.emplace_back(FID.getHashCode());
+        MD5SampleContextTable.emplace_back(FID.getHashCode());
       TableVec.emplace_back(FID);
     } else
       TableVec.push_back(FunctionId(*Name));
   }
   if (!ProfileIsCS)
-    MD5SampleContextStart = OwnedMD5SampleContextTable.data();
+    MD5SampleContextStart = MD5SampleContextTable.data();
   if (UseMD5)
     setOwnedNameTable(
         std::make_unique<MD5SampleProfileNameTable>(std::move(TableVec)));
@@ -1926,20 +1930,18 @@ SampleProfileReaderExtBinaryBase::readNameTableSecLegacy(bool IsMD5,
 
     std::vector<FunctionId> TableVec;
     TableVec.reserve(*Size);
-    if (!ProfileIsCS) {
-      OwnedMD5SampleContextTable.resize(*Size);
-      MD5SampleContextTablePtr = &OwnedMD5SampleContextTable;
-    }
+    if (!ProfileIsCS)
+      MD5SampleContextTable.resize(*Size);
     for (size_t I = 0; I < *Size; ++I) {
       auto FID = readNumber<uint64_t>();
       if (std::error_code EC = FID.getError())
         return EC;
       if (!ProfileIsCS)
-        support::endian::write64le(&OwnedMD5SampleContextTable[I], *FID);
+        support::endian::write64le(&MD5SampleContextTable[I], *FID);
       TableVec.emplace_back(FunctionId(*FID));
     }
     if (!ProfileIsCS)
-      MD5SampleContextStart = OwnedMD5SampleContextTable.data();
+      MD5SampleContextStart = MD5SampleContextTable.data();
     setOwnedNameTable(
         std::make_unique<MD5SampleProfileNameTable>(std::move(TableVec)));
     return sampleprof_error::success;
@@ -1963,10 +1965,9 @@ std::error_code SampleProfileReaderExtBinaryBase::readCSNameTableSec() {
     // Delay MD5 computation of CS context until they are needed. Use 0 to
     // indicate MD5 value is to be calculated as no known string has a MD5
     // value of 0.
-    OwnedMD5SampleContextTable.clear();
-    OwnedMD5SampleContextTable.resize(*Size);
-    MD5SampleContextTablePtr = &OwnedMD5SampleContextTable;
-    MD5SampleContextStart = OwnedMD5SampleContextTable.data();
+    MD5SampleContextTable.clear();
+    MD5SampleContextTable.resize(*Size);
+    MD5SampleContextStart = MD5SampleContextTable.data();
   }
   for (size_t I = 0; I < *Size; ++I) {
     CSNameTable.emplace_back(SampleContextFrameVector());
