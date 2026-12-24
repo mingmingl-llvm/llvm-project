@@ -23,6 +23,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/ProfileSummary.h"
@@ -72,6 +73,80 @@ static cl::opt<bool> AllowRereadLoadedProfile(
     "sample-profile-allow-reread-loaded-profile", cl::init(false), cl::Hidden,
     cl::desc("Allow incremental reads with a remapper to re-read already "
              "loaded profiles and accumulate duplicate vtable counts."));
+
+namespace llvm::sampleprof {
+/// Context-scoped cache entry holding the immutable raw file buffer for an
+/// ExtBinary sample profile so multiple passes within a single compilation
+/// avoid re-opening and re-reading the same profile from disk.
+struct ExtBinaryProfileCacheEntry {
+  sys::fs::UniqueID UID;
+  uint64_t FileSize = 0;
+  sys::TimePoint<> MTime;
+  // The raw bytes of the on-disk ExtBinary profile file
+  std::unique_ptr<MemoryBuffer> RawBuffer;
+
+  ExtBinaryProfileCacheEntry(const vfs::Status &St,
+                             std::unique_ptr<MemoryBuffer> Buf)
+      : UID(St.getUniqueID()), FileSize(St.getSize()),
+        MTime(St.getLastModificationTime()), RawBuffer(std::move(Buf)) {}
+
+  // Checks whether \p St still refers to the same unmodified file on disk,
+  // using UID, size, and mtime.
+  bool matches(const vfs::Status &St) const {
+    return UID == St.getUniqueID() && FileSize == St.getSize() &&
+           MTime == St.getLastModificationTime();
+  }
+
+  // Returns a non-owning view of the buffer.
+  std::unique_ptr<MemoryBuffer> createBufferView() const {
+    return MemoryBuffer::getMemBuffer(RawBuffer->getMemBufferRef(),
+                                      /*RequiresNullTerminator=*/false);
+  }
+};
+} // namespace llvm::sampleprof
+
+namespace {
+class ExtBinaryProfileCache final : public LLVMContext::SampleProfileCacheBase {
+  StringMap<std::unique_ptr<ExtBinaryProfileCacheEntry>> Entries;
+  // Keep replaced entries alive for the lifetime of LLVMContext so any
+  // existing reader holding a non-owning pointer remains valid even if the
+  // underlying file changes on disk between reads.
+  SmallVector<std::unique_ptr<ExtBinaryProfileCacheEntry>, 0> RetiredEntries;
+
+public:
+  ExtBinaryProfileCacheEntry *lookup(StringRef Filename,
+                                     const vfs::Status &St) const {
+    auto It = Entries.find(Filename);
+    if (It != Entries.end() && It->second->matches(St))
+      return It->second.get();
+    return nullptr;
+  }
+
+  ExtBinaryProfileCacheEntry *insert(StringRef Filename, const vfs::Status &St,
+                                     std::unique_ptr<MemoryBuffer> Buf) {
+    auto NewEntry =
+        std::make_unique<ExtBinaryProfileCacheEntry>(St, std::move(Buf));
+    ExtBinaryProfileCacheEntry *RawPtr = NewEntry.get();
+    auto It = Entries.find(Filename);
+    if (It != Entries.end()) {
+      RetiredEntries.push_back(std::move(It->second));
+      It->second = std::move(NewEntry);
+    } else {
+      Entries.try_emplace(Filename, std::move(NewEntry));
+    }
+    return RawPtr;
+  }
+};
+
+ExtBinaryProfileCache &getOrCreateExtBinaryCache(LLVMContext &C) {
+  if (auto *Existing = C.getSampleProfileCache())
+    return *static_cast<ExtBinaryProfileCache *>(Existing);
+  auto Cache = std::make_unique<ExtBinaryProfileCache>();
+  auto *RawPtr = Cache.get();
+  C.setSampleProfileCache(std::move(Cache));
+  return *RawPtr;
+}
+} // namespace
 
 /// Dump the function profile for \p FName.
 ///
@@ -2410,11 +2485,42 @@ setupMemoryBuffer(const Twine &Filename, vfs::FileSystem &FS) {
 ErrorOr<std::unique_ptr<SampleProfileReader>>
 SampleProfileReader::create(StringRef Filename, LLVMContext &C,
                             vfs::FileSystem &FS, FSDiscriminatorPass P,
-                            StringRef RemapFilename) {
-  auto BufferOrError = setupMemoryBuffer(Filename, FS);
-  if (std::error_code EC = BufferOrError.getError())
-    return EC;
-  return create(BufferOrError.get(), C, FS, P, RemapFilename);
+                            StringRef RemapFilename, bool UseContextCache) {
+  ExtBinaryProfileCache *Cache = nullptr;
+  ExtBinaryProfileCacheEntry *CacheEntry = nullptr;
+  std::optional<vfs::Status> FileStatus;
+  std::unique_ptr<MemoryBuffer> Buffer;
+
+  if (UseContextCache && Filename != "-") {
+    // Only cache regular files whose (UID, size, mtime) can be validated.
+    if (auto StatusOrErr = FS.status(Filename);
+        StatusOrErr && StatusOrErr->isRegularFile()) {
+      FileStatus = *StatusOrErr;
+      Cache = &getOrCreateExtBinaryCache(C);
+      if (auto *Hit = Cache->lookup(Filename, *FileStatus)) {
+        CacheEntry = Hit;
+        Buffer = Hit->createBufferView();
+      }
+    }
+  }
+  // Fall back to reading the file if there is no cache.
+  if (!Buffer) {
+    auto BufferOrErr = setupMemoryBuffer(Filename, FS);
+    if (std::error_code EC = BufferOrErr.getError())
+      return EC;
+    Buffer = std::move(*BufferOrErr);
+    if (Cache && SampleProfileReaderExtBinary::hasFormat(*Buffer)) {
+      CacheEntry = Cache->insert(Filename, *FileStatus, std::move(Buffer));
+      Buffer = CacheEntry->createBufferView();
+    }
+  }
+
+  auto ReaderOrErr = create(Buffer, C, FS, P, RemapFilename);
+  if (ReaderOrErr && CacheEntry &&
+      (*ReaderOrErr)->getFormat() == SPF_Ext_Binary)
+    static_cast<SampleProfileReaderExtBinaryBase *>(ReaderOrErr->get())
+        ->setSharedCache(CacheEntry);
+  return ReaderOrErr;
 }
 
 /// Create a sample profile remapper from the given input, to remap the

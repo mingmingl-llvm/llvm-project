@@ -1633,6 +1633,9 @@ public:
   /// The virtual file system used for inputs.
   IntrusiveRefCntPtr<vfs::FileSystem> FS;
 
+  /// Cache for sample profile data across passes.
+  std::unique_ptr<LLVMContext::SampleProfileCacheBase> SampleProfileCache;
+
   std::unique_ptr<DiagnosticHandler> DiagHandler;
   bool RespectDiagnosticFilters = false;
   bool DiagnosticsHotnessRequested = false;

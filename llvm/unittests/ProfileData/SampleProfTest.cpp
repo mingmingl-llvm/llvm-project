@@ -1451,4 +1451,57 @@ TEST(SampleProfCanonicalNameTest, InvalidPolicyDeathTest) {
 }
 #endif
 
+TEST_F(SampleProfTest, ContextCacheExtBinary) {
+  TempFile ProfileFile("context_cache", "", "", /*Unique=*/true);
+  createWriter(SampleProfileFormat::SPF_Ext_Binary, ProfileFile.path());
+  static_cast<SampleProfileWriterExtBinary *>(Writer.get())
+      ->setToCompressAllSections();
+
+  FunctionSamples FooSamples;
+  FooSamples.setFunction(FunctionId("foo"));
+  FooSamples.addTotalSamples(7711);
+  FooSamples.addHeadSamples(610);
+  FooSamples.addBodySamples(1, 0, 610);
+  FunctionSamples::ProfileIsFS = true;
+
+  SampleProfileMap Profiles;
+  Profiles[FooSamples.getContext()] = FooSamples;
+  ASSERT_TRUE(NoError(Writer->write(Profiles)));
+  Writer->getOutputStream().flush();
+  FunctionSamples::ProfileIsFS = false;
+
+  Module M("my_module", Context);
+  FunctionType *FnTy = FunctionType::get(Type::getVoidTy(Context), false);
+  M.getOrInsertFunction("foo", FnTy);
+
+  const char *Buf1Start = nullptr;
+  {
+    auto Reader1OrErr = SampleProfileReader::create(
+        ProfileFile.path(), Context, *vfs::getRealFileSystem(),
+        FSDiscriminatorPass::Base, "", /*UseContextCache=*/true);
+    ASSERT_TRUE(NoError(Reader1OrErr.getError()));
+    auto Reader1 = std::move(*Reader1OrErr);
+    Buf1Start = Reader1->getBuffer()->getBufferStart();
+    Reader1->setModule(&M);
+    ASSERT_TRUE(NoError(Reader1->read()));
+    EXPECT_TRUE(Reader1->contains("foo"));
+    const FunctionSamples *Read1 = Reader1->getSamplesFor("foo");
+    ASSERT_NE(Read1, nullptr);
+    EXPECT_EQ(Read1->getTotalSamples(), 7711u);
+  }
+
+  auto Reader2OrErr = SampleProfileReader::create(
+      ProfileFile.path(), Context, *vfs::getRealFileSystem(),
+      FSDiscriminatorPass::Pass1, "", /*UseContextCache=*/true);
+  ASSERT_TRUE(NoError(Reader2OrErr.getError()));
+  auto Reader2 = std::move(*Reader2OrErr);
+  EXPECT_EQ(Buf1Start, Reader2->getBuffer()->getBufferStart());
+  Reader2->setModule(&M);
+  ASSERT_TRUE(NoError(Reader2->read()));
+  EXPECT_TRUE(Reader2->contains("foo"));
+  const FunctionSamples *Read2 = Reader2->getSamplesFor("foo");
+  ASSERT_NE(Read2, nullptr);
+  EXPECT_EQ(Read2->getTotalSamples(), 7711u);
+}
+
 } // end anonymous namespace

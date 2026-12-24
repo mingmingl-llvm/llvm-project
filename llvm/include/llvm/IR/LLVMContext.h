@@ -282,6 +282,17 @@ public:
   LLVM_ABI IntrusiveRefCntPtr<vfs::FileSystem> getVirtualFileSystemPtr() const;
   LLVM_ABI void setVirtualFileSystem(IntrusiveRefCntPtr<vfs::FileSystem> FS);
 
+  /// Caches the sample profile data across profile-use passes within one
+  /// compilation.
+  class SampleProfileCacheBase {
+  public:
+    virtual ~SampleProfileCacheBase() = default;
+  };
+
+  LLVM_ABI SampleProfileCacheBase *getSampleProfileCache() const;
+  LLVM_ABI void
+  setSampleProfileCache(std::unique_ptr<SampleProfileCacheBase> Cache);
+
   /// Get the prefix that should be printed in front of a diagnostic of
   ///        the given \p Severity
   LLVM_ABI static const char *
