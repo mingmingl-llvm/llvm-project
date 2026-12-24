@@ -82,6 +82,7 @@ struct ExtBinaryProfileCacheEntry {
   sys::fs::UniqueID UID;
   uint64_t FileSize = 0;
   sys::TimePoint<> MTime;
+  // The raw bytes of the on-disk ExtBinary profile file
   std::unique_ptr<MemoryBuffer> RawBuffer;
 
   ExtBinaryProfileCacheEntry(const vfs::Status &St,
@@ -89,11 +90,14 @@ struct ExtBinaryProfileCacheEntry {
       : UID(St.getUniqueID()), FileSize(St.getSize()),
         MTime(St.getLastModificationTime()), RawBuffer(std::move(Buf)) {}
 
+  // Checks whether \p St still refers to the same unmodified file on disk,
+  // using UID, size, and mtime.
   bool matches(const vfs::Status &St) const {
     return UID == St.getUniqueID() && FileSize == St.getSize() &&
            MTime == St.getLastModificationTime();
   }
 
+  // Returns a non-owning view of the buffer.
   std::unique_ptr<MemoryBuffer> createBufferView() const {
     return MemoryBuffer::getMemBuffer(RawBuffer->getMemBufferRef(),
                                       /*RequiresNullTerminator=*/false);
@@ -110,41 +114,27 @@ class ExtBinaryProfileCache final : public LLVMContext::SampleProfileCacheBase {
   SmallVector<std::unique_ptr<ExtBinaryProfileCacheEntry>, 0> RetiredEntries;
 
 public:
-  struct LoadResult {
-    std::unique_ptr<MemoryBuffer> Buffer;
-    ExtBinaryProfileCacheEntry *Entry = nullptr;
-  };
-
-  ErrorOr<LoadResult> getOrLoad(StringRef Filename, vfs::FileSystem &FS) {
-    auto StatusOrErr = FS.status(Filename);
-    if (!StatusOrErr || !StatusOrErr->isRegularFile()) {
-      auto BufferOrErr = FS.getBufferForFile(Filename);
-      if (std::error_code EC = BufferOrErr.getError())
-        return EC;
-      return LoadResult{std::move(*BufferOrErr), nullptr};
-    }
-
-    const vfs::Status &St = *StatusOrErr;
+  ExtBinaryProfileCacheEntry *lookup(StringRef Filename,
+                                     const vfs::Status &St) const {
     auto It = Entries.find(Filename);
     if (It != Entries.end() && It->second->matches(St))
-      return LoadResult{It->second->createBufferView(), It->second.get()};
+      return It->second.get();
+    return nullptr;
+  }
 
-    auto BufferOrErr = FS.getBufferForFile(Filename);
-    if (std::error_code EC = BufferOrErr.getError())
-      return EC;
-    if (!SampleProfileReaderExtBinary::hasFormat(**BufferOrErr))
-      return LoadResult{std::move(*BufferOrErr), nullptr};
-
-    auto NewEntry = std::make_unique<ExtBinaryProfileCacheEntry>(
-        St, std::move(*BufferOrErr));
+  ExtBinaryProfileCacheEntry *insert(StringRef Filename, const vfs::Status &St,
+                                     std::unique_ptr<MemoryBuffer> Buf) {
+    auto NewEntry =
+        std::make_unique<ExtBinaryProfileCacheEntry>(St, std::move(Buf));
     ExtBinaryProfileCacheEntry *RawPtr = NewEntry.get();
+    auto It = Entries.find(Filename);
     if (It != Entries.end()) {
       RetiredEntries.push_back(std::move(It->second));
       It->second = std::move(NewEntry);
     } else {
       Entries.try_emplace(Filename, std::move(NewEntry));
     }
-    return LoadResult{RawPtr->createBufferView(), RawPtr};
+    return RawPtr;
   }
 };
 
@@ -2496,19 +2486,32 @@ ErrorOr<std::unique_ptr<SampleProfileReader>>
 SampleProfileReader::create(StringRef Filename, LLVMContext &C,
                             vfs::FileSystem &FS, FSDiscriminatorPass P,
                             StringRef RemapFilename, bool UseContextCache) {
-  std::unique_ptr<MemoryBuffer> Buffer;
+  ExtBinaryProfileCache *Cache = nullptr;
   ExtBinaryProfileCacheEntry *CacheEntry = nullptr;
+  std::optional<vfs::Status> FileStatus;
+  std::unique_ptr<MemoryBuffer> Buffer;
+
   if (UseContextCache && Filename != "-") {
-    auto LoadedOrErr = getOrCreateExtBinaryCache(C).getOrLoad(Filename, FS);
-    if (std::error_code EC = LoadedOrErr.getError())
-      return EC;
-    Buffer = std::move(LoadedOrErr->Buffer);
-    CacheEntry = LoadedOrErr->Entry;
-  } else {
+    // Only cache regular files whose (UID, size, mtime) can be validated.
+    if (auto StatusOrErr = FS.status(Filename);
+        StatusOrErr && StatusOrErr->isRegularFile()) {
+      FileStatus = *StatusOrErr;
+      Cache = &getOrCreateExtBinaryCache(C);
+      if (auto *Hit = Cache->lookup(Filename, *FileStatus)) {
+        CacheEntry = Hit;
+        Buffer = Hit->createBufferView();
+      }
+    }
+  }
+  if (!Buffer) {
     auto BufferOrErr = setupMemoryBuffer(Filename, FS);
     if (std::error_code EC = BufferOrErr.getError())
       return EC;
     Buffer = std::move(*BufferOrErr);
+    if (Cache && SampleProfileReaderExtBinary::hasFormat(*Buffer)) {
+      CacheEntry = Cache->insert(Filename, *FileStatus, std::move(Buffer));
+      Buffer = CacheEntry->createBufferView();
+    }
   }
 
   auto ReaderOrErr = create(Buffer, C, FS, P, RemapFilename);
