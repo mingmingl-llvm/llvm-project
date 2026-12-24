@@ -1676,33 +1676,21 @@ std::error_code SampleProfileReaderExtBinaryBase::readImpl() {
     if (Data != SecStart + SecSize)
       return sampleprof_error::malformed;
 
-    switch (Entry.Type) {
-    case SecNameTable:
+    bool IsProfile =
+        Entry.Type == SecLBRProfile || Entry.Type == SecCompositeProfile;
+    if (IsProfile || Entry.Type == SecProfSummary ||
+        Entry.Type == SecFuncMetadata) {
+      ReplaySections.emplace_back(Entry, ArrayRef<uint8_t>(SecStart, SecSize));
+      NumProfileSections += IsProfile;
+    } else if (Entry.Type == SecNameTable) {
       ++NumNameTables;
-      break;
-    case SecFuncOffsetTable:
-    case SecCompositeFuncOffsetTable:
+    } else if (Entry.Type == SecFuncOffsetTable ||
+               Entry.Type == SecCompositeFuncOffsetTable) {
       ++NumFuncOffsetTables;
-      break;
-    case SecProfSummary:
-    case SecFuncMetadata:
-      ReplaySections.emplace_back(Entry, ArrayRef<uint8_t>(SecStart, SecSize));
-      break;
-    case SecLBRProfile:
-    case SecCompositeProfile:
-      ++NumProfileSections;
-      ReplaySections.emplace_back(Entry, ArrayRef<uint8_t>(SecStart, SecSize));
-      break;
-    case SecProfileSymbolList:
+    } else if (Entry.Type == SecProfileSymbolList) {
       HasProfileSymbolList = true;
-      break;
-    case SecCSNameTable:
-      if (!CSNameTable.empty())
-        HasUnsupportedSection = true;
-      break;
-    default:
+    } else if (Entry.Type != SecCSNameTable || !CSNameTable.empty()) {
       HasUnsupportedSection = true;
-      break;
     }
 
     // Change the pointee of 'Data' from DecompressBuf to original Buffer.
