@@ -1207,8 +1207,9 @@ private:
                                     const uint8_t *&DecompressBuf,
                                     uint64_t &DecompressBufSize);
   std::optional<std::error_code> tryReadFromCache();
-  void tryPopulateCache(
-      ArrayRef<std::pair<SecHdrTableEntry, ArrayRef<uint8_t>>> ReplaySections);
+  void populateCache(
+      ArrayRef<std::pair<SecHdrTableEntry, ArrayRef<uint8_t>>> ReplaySections,
+      bool HasFlatSection, bool HasProfileSymbolList);
   void bindCachedTables();
 
   /// Separate allocator for SecProfileSymbolList so moving OwnedExtTables into
