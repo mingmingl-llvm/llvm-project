@@ -1182,8 +1182,8 @@ private:
                                     const uint8_t *&DecompressBuf,
                                     uint64_t &DecompressBufSize);
   std::optional<std::error_code> tryReadFromCache();
-  void populateCache(ArrayRef<uint8_t> SummaryRange, bool SummaryIsPartial,
-                     ArrayRef<uint8_t> FuncMetadataRange);
+  void populateCache(ArrayRef<std::pair<SecHdrTableEntry, ArrayRef<uint8_t>>>
+                         ReplaySections);
   void bindCachedTables();
 
   BumpPtrAllocator Allocator;

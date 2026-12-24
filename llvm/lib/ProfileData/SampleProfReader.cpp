@@ -87,26 +87,20 @@ struct ExtBinaryProfileCacheEntry {
 
   // Whole-profile parsed snapshot populated once at the end of readImpl() on a
   // flow-sensitive profile so subsequent passes (e.g. MIRProfileLoader) replay
-  // directly from memory without re-decompressing or re-parsing sections.
+  // directly from memory without re-decompressing or re-parsing tables.
   bool Populated = false;
   BumpPtrAllocator Allocator;
   std::unique_ptr<SampleProfileNameTable> NameTable;
   std::vector<uint64_t> MD5SampleContextTable;
   const uint64_t *MD5SampleContextStart = nullptr;
   std::unique_ptr<SampleProfileFuncOffsetTable> FuncOffsetTable;
-  ArrayRef<uint8_t> SummaryRange;
-  bool SummaryIsPartial = false;
-  ArrayRef<uint8_t> ProfileRange;
-  bool ProfileIsComposite = false;
-  ArrayRef<uint8_t> FuncMetadataRange;
+  // Pass-dependent / cheap sections (SecProfSummary, SecLBRProfile /
+  // SecCompositeProfile, SecFuncMetadata) replayed through readOneSection().
+  SmallVector<std::pair<SecHdrTableEntry, ArrayRef<uint8_t>>, 4> ReplaySections;
 
-  bool ProfileIsFS = false;
+  // Flags set while reading SecNameTable (skipped on cache replay).
   bool ProfileIsMD5 = false;
-  bool ProfileIsPreInlined = false;
   bool HasUniqSuffix = false;
-  bool ProfileIsProbeBased = false;
-  bool ProfileHasAttribute = false;
-  bool ReadVTableProf = false;
   bool HasFlatSection = false;
   bool SkippedFlatProf = false;
   bool HasProfileSymbolList = false;
@@ -1599,51 +1593,22 @@ SampleProfileReaderExtBinaryBase::tryReadFromCache() {
       MaskedBitFrom == getFSPassBitEnd(FSDiscriminatorPass::Base))
     return std::nullopt;
 
-  auto runOnRange = [&](ArrayRef<uint8_t> Range, auto Fn) {
-    Data = Range.data();
-    End = Data + Range.size();
-    return Fn();
-  };
-
-  if (!SharedCache->SummaryRange.empty()) {
-    if (std::error_code EC =
-            runOnRange(SharedCache->SummaryRange, [&] { return readSummary(); }))
-      return EC;
-    if (SharedCache->SummaryIsPartial)
-      Summary->setPartialProfile(true);
-  }
-
-  ProfileIsFS = FunctionSamples::ProfileIsFS = SharedCache->ProfileIsFS;
   ProfileIsMD5 = SharedCache->ProfileIsMD5;
-  ProfileIsPreInlined = FunctionSamples::ProfileIsPreInlined =
-      SharedCache->ProfileIsPreInlined;
   FunctionSamples::HasUniqSuffix = SharedCache->HasUniqSuffix;
-  ReadVTableProf = SharedCache->ReadVTableProf;
   bindCachedTables();
 
-  ProfileSecRange = {SharedCache->ProfileRange.data(),
-                     SharedCache->ProfileRange.data() +
-                         SharedCache->ProfileRange.size(),
-                     SharedCache->ProfileIsComposite};
-  if (std::error_code EC = runOnRange(SharedCache->ProfileRange,
-                                      [&] { return readFuncProfiles(); }))
-    return EC;
-
-  if (!SharedCache->FuncMetadataRange.empty()) {
-    ProfileIsProbeBased = FunctionSamples::ProfileIsProbeBased =
-        SharedCache->ProfileIsProbeBased;
-    ProfileHasAttribute = SharedCache->ProfileHasAttribute;
-    if (std::error_code EC = runOnRange(SharedCache->FuncMetadataRange,
-                                        [&] { return readFuncMetadata(); }))
+  for (const auto &[Entry, SecData] : SharedCache->ReplaySections) {
+    if (std::error_code EC =
+            readOneSection(SecData.data(), SecData.size(), Entry))
       return EC;
+    if (Data != SecData.data() + SecData.size())
+      return sampleprof_error::malformed;
   }
-
   return sampleprof_error::success;
 }
 
 void SampleProfileReaderExtBinaryBase::populateCache(
-    ArrayRef<uint8_t> SummaryRange, bool SummaryIsPartial,
-    ArrayRef<uint8_t> FuncMetadataRange) {
+    ArrayRef<std::pair<SecHdrTableEntry, ArrayRef<uint8_t>>> ReplaySections) {
   if (!SharedCache || SharedCache->Populated || !ProfileIsFS || ProfileIsCS ||
       Remapper || !M || !OwnedNameTable || !OwnedFuncOffsetTable)
     return;
@@ -1658,27 +1623,17 @@ void SampleProfileReaderExtBinaryBase::populateCache(
       if (SkipFlatProf)
         continue;
     }
-    switch (Entry.Type) {
-    case SecProfSummary:
-    case SecFuncMetadata:
-      break;
-    case SecNameTable:
+    if (Entry.Type == SecNameTable)
       ++NumNames;
-      break;
-    case SecFuncOffsetTable:
-    case SecCompositeFuncOffsetTable:
+    else if (Entry.Type == SecFuncOffsetTable ||
+             Entry.Type == SecCompositeFuncOffsetTable)
       ++NumOffsets;
-      break;
-    case SecLBRProfile:
-    case SecCompositeProfile:
+    else if (Entry.Type == SecLBRProfile || Entry.Type == SecCompositeProfile)
       ++NumProfiles;
-      break;
-    case SecProfileSymbolList:
+    else if (Entry.Type == SecProfileSymbolList)
       HasProfileSymbolList = true;
-      break;
-    default:
+    else if (Entry.Type != SecProfSummary && Entry.Type != SecFuncMetadata)
       return;
-    }
   }
   if (NumNames != 1 || NumOffsets != 1 || NumProfiles != 1)
     return;
@@ -1692,21 +1647,11 @@ void SampleProfileReaderExtBinaryBase::populateCache(
       StartPointsToOwnedVec ? SharedCache->MD5SampleContextTable.data()
                             : MD5SampleContextStart;
   SharedCache->FuncOffsetTable = std::move(OwnedFuncOffsetTable);
-  SharedCache->SummaryRange = SummaryRange;
-  SharedCache->SummaryIsPartial = SummaryIsPartial;
-  SharedCache->ProfileRange =
-      ArrayRef<uint8_t>(ProfileSecRange.Start,
-                        ProfileSecRange.End - ProfileSecRange.Start);
-  SharedCache->ProfileIsComposite = ProfileSecRange.IsComposite;
-  SharedCache->FuncMetadataRange = FuncMetadataRange;
+  SharedCache->ReplaySections.assign(ReplaySections.begin(),
+                                     ReplaySections.end());
 
-  SharedCache->ProfileIsFS = ProfileIsFS;
   SharedCache->ProfileIsMD5 = ProfileIsMD5;
-  SharedCache->ProfileIsPreInlined = ProfileIsPreInlined;
   SharedCache->HasUniqSuffix = FunctionSamples::HasUniqSuffix;
-  SharedCache->ProfileIsProbeBased = ProfileIsProbeBased;
-  SharedCache->ProfileHasAttribute = ProfileHasAttribute;
-  SharedCache->ReadVTableProf = ReadVTableProf;
   SharedCache->HasFlatSection = HasFlatSection;
   SharedCache->SkippedFlatProf = SkipFlatProf;
   SharedCache->HasProfileSymbolList = HasProfileSymbolList;
@@ -1720,8 +1665,7 @@ std::error_code SampleProfileReaderExtBinaryBase::readImpl() {
 
   const uint8_t *BufStart =
       reinterpret_cast<const uint8_t *>(Buffer->getBufferStart());
-  ArrayRef<uint8_t> SummaryRange, FuncMetadataRange;
-  bool SummaryIsPartial = false;
+  SmallVector<std::pair<SecHdrTableEntry, ArrayRef<uint8_t>>, 4> ReplaySections;
 
   for (auto &Entry : SecHdrTable) {
     // Skip empty section.
@@ -1761,12 +1705,9 @@ std::error_code SampleProfileReaderExtBinaryBase::readImpl() {
     if (Data != SecStart + SecSize)
       return sampleprof_error::malformed;
 
-    if (Entry.Type == SecProfSummary) {
-      SummaryRange = ArrayRef<uint8_t>(SecStart, SecSize);
-      SummaryIsPartial = hasSecFlag(Entry, SecProfSummaryFlags::SecFlagPartial);
-    } else if (Entry.Type == SecFuncMetadata) {
-      FuncMetadataRange = ArrayRef<uint8_t>(SecStart, SecSize);
-    }
+    if (Entry.Type == SecProfSummary || Entry.Type == SecLBRProfile ||
+        Entry.Type == SecCompositeProfile || Entry.Type == SecFuncMetadata)
+      ReplaySections.emplace_back(Entry, ArrayRef<uint8_t>(SecStart, SecSize));
 
     // Change the pointee of 'Data' from DecompressBuf to original Buffer.
     if (isCompressed) {
@@ -1775,7 +1716,7 @@ std::error_code SampleProfileReaderExtBinaryBase::readImpl() {
     }
   }
 
-  populateCache(SummaryRange, SummaryIsPartial, FuncMetadataRange);
+  populateCache(ReplaySections);
   return sampleprof_error::success;
 }
 
