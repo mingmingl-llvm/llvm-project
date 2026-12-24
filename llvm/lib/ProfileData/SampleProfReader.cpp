@@ -103,6 +103,19 @@ struct ExtBinaryProfileCacheEntry {
     bool HasFlatSection;
     bool SkippedFlatProf;
     bool HasProfileSymbolList;
+
+    // Checks whether this snapshot matches a reader's pass options:
+    // flat-section filtering, symbol-list need on the base pass, and
+    // FuncOffsetList vs FuncOffsetTable selection.
+    bool isCompatible(bool SkipFlat, bool IsBasePass, bool HasRemapper) const {
+      if (HasFlatSection && SkipFlat != SkippedFlatProf)
+        return false;
+      // Base-pass readers may consume SecProfileSymbolList, which is not
+      // cached.
+      if (HasProfileSymbolList && IsBasePass)
+        return false;
+      return (!ProfileIsMD5 && HasRemapper) == UsedFuncOffsetList;
+    }
   };
   std::optional<ParsedSnapshot> Snapshot;
 
@@ -1579,18 +1592,8 @@ SampleProfileReaderExtBinaryBase::tryReadFromCache() {
   if (!SharedCache || !SharedCache->Snapshot || !M)
     return std::nullopt;
   const auto &Snap = *SharedCache->Snapshot;
-  if (Snap.HasFlatSection && SkipFlatProf != Snap.SkippedFlatProf)
-    return std::nullopt;
-  // Base-pass readers (e.g. IR SampleProfileLoader) may consume
-  // SecProfileSymbolList, which is intentionally omitted from the cache.
-  if (Snap.HasProfileSymbolList &&
-      MaskedBitFrom == getFSPassBitEnd(FSDiscriminatorPass::Base))
-    return std::nullopt;
-  // Verify the cached offset container (FuncOffsetList vs FuncOffsetTable)
-  // matches what this reader will query (non-CS profiles use FuncOffsetList
-  // iff Remapper is set on a non-MD5 profile).
-  bool NeedsFuncOffsetList = !Snap.ProfileIsMD5 && Remapper != nullptr;
-  if (NeedsFuncOffsetList != Snap.UsedFuncOffsetList)
+  bool IsBasePass = MaskedBitFrom == getFSPassBitEnd(FSDiscriminatorPass::Base);
+  if (!Snap.isCompatible(SkipFlatProf, IsBasePass, Remapper != nullptr))
     return std::nullopt;
 
   ProfileIsMD5 = Snap.ProfileIsMD5;
