@@ -94,6 +94,9 @@ struct ExtBinaryProfileCacheEntry {
     std::vector<uint64_t> MD5SampleContextTable;
     const uint64_t *MD5SampleContextStart;
     std::unique_ptr<SampleProfileFuncOffsetTable> FuncOffsetTable;
+    std::unique_ptr<std::vector<std::pair<SampleContext, uint64_t>>>
+        FuncOffsetList;
+    bool UsedFuncOffsetList;
     // Pass-dependent / cheap sections (SecProfSummary, SecLBRProfile /
     // SecCompositeProfile, SecFuncMetadata) replayed through readOneSection().
     SmallVector<std::pair<SecHdrTableEntry, ArrayRef<uint8_t>>, 4>
@@ -1314,6 +1317,7 @@ SampleProfileReaderExtBinaryBase::readEytzingerFuncOffsetTable(bool IsNested) {
   // If there are more than one function offset section, the profile associated
   // with the previous section has to be done reading before next one is read.
   FuncOffsetTable.reset();
+  FuncOffsetList.reset();
 
   size_t Size = End - Data;
   size_t SpanSize = NameTable->getEytzingerSpan(IsNested).size();
@@ -1334,7 +1338,7 @@ std::error_code SampleProfileReaderExtBinaryBase::readLegacyFuncOffsetTable() {
   // If there are more than one function offset section, the profile associated
   // with the previous section has to be done reading before next one is read.
   FuncOffsetTable.reset();
-  FuncOffsetList.clear();
+  FuncOffsetList.reset();
 
   auto Size = readNumber<uint64_t>();
   if (std::error_code EC = Size.getError())
@@ -1342,7 +1346,8 @@ std::error_code SampleProfileReaderExtBinaryBase::readLegacyFuncOffsetTable() {
 
   bool UseFuncOffsetList = useFuncOffsetList();
   if (UseFuncOffsetList) {
-    FuncOffsetList.reserve(*Size);
+    FuncOffsetList = std::make_unique<FuncOffsetListTy>();
+    FuncOffsetList.getOwned()->reserve(*Size);
   } else {
     FuncOffsetTable =
         std::make_unique<SampleProfileFuncOffsetTable>(InMemoryMode, *Size);
@@ -1359,7 +1364,7 @@ std::error_code SampleProfileReaderExtBinaryBase::readLegacyFuncOffsetTable() {
       return EC;
 
     if (UseFuncOffsetList)
-      FuncOffsetList.emplace_back(FContext, *Offset);
+      FuncOffsetList.getOwned()->emplace_back(FContext, *Offset);
     else
       // Because Porfiles replace existing value with new value if collision
       // happens, we also use the latest offset so that they are consistent.
@@ -1410,7 +1415,7 @@ std::error_code SampleProfileReaderExtBinaryBase::readFuncProfiles(
     // traversing the trie, a link to the highest common ancestor node is
     // kept so that all of its decendants will be loaded.
     const SampleContext *CommonContext = nullptr;
-    for (const auto &NameOffset : FuncOffsetList) {
+    for (const auto &NameOffset : *FuncOffsetList) {
       const auto &FContext = NameOffset.first;
       FunctionId FName = FContext.getFunction();
       StringRef FNameString;
@@ -1448,7 +1453,7 @@ std::error_code SampleProfileReaderExtBinaryBase::readFuncProfiles(
     }
   } else if (Remapper) {
     assert(useFuncOffsetList());
-    for (auto NameOffset : FuncOffsetList) {
+    for (auto NameOffset : *FuncOffsetList) {
       SampleContext FContext(NameOffset.first);
       auto FuncName = FContext.getFunction();
       StringRef FuncNameStr = FuncName.stringRef();
@@ -1577,13 +1582,19 @@ void SampleProfileReaderExtBinaryBase::bindCachedTables() {
   CachedMD5Table = &Snap.MD5SampleContextTable;
   MD5SampleContextStart = Snap.MD5SampleContextStart;
   FuncOffsetTable.borrow(Snap.FuncOffsetTable.get());
+  FuncOffsetList.borrow(Snap.FuncOffsetList.get());
 }
 
 std::optional<std::error_code>
 SampleProfileReaderExtBinaryBase::tryReadFromCache() {
-  if (!SharedCache || !SharedCache->Snapshot || !M || Remapper)
+  if (!SharedCache || !SharedCache->Snapshot || !M)
     return std::nullopt;
   const auto &Snap = *SharedCache->Snapshot;
+  // Snapshot is always non-CS, so useFuncOffsetList() is true iff !MD5 and
+  // Remapper is present.
+  bool NeedFuncOffsetList = !Snap.ProfileIsMD5 && Remapper != nullptr;
+  if (NeedFuncOffsetList != Snap.UsedFuncOffsetList)
+    return std::nullopt;
   if (Snap.HasFlatSection && SkipFlatProf != Snap.SkippedFlatProf)
     return std::nullopt;
   // Base-pass readers (e.g. IR SampleProfileLoader) may consume
@@ -1609,7 +1620,10 @@ SampleProfileReaderExtBinaryBase::tryReadFromCache() {
 void SampleProfileReaderExtBinaryBase::populateCache(
     ArrayRef<std::pair<SecHdrTableEntry, ArrayRef<uint8_t>>> ReplaySections) {
   if (!SharedCache || SharedCache->Snapshot || !ProfileIsFS || ProfileIsCS ||
-      Remapper || !M || !NameTable.isOwned() || !FuncOffsetTable.isOwned())
+      !M || !NameTable.isOwned())
+    return;
+  bool UsedList = useFuncOffsetList();
+  if (UsedList ? !FuncOffsetList.isOwned() : !FuncOffsetTable.isOwned())
     return;
 
   unsigned NumNames = 0, NumOffsets = 0, NumProfiles = 0;
@@ -1631,6 +1645,8 @@ void SampleProfileReaderExtBinaryBase::populateCache(
       ++NumProfiles;
     else if (Entry.Type == SecProfileSymbolList)
       HasProfileSymbolList = true;
+    else if (Entry.Type == SecCSNameTable && CSNameTable.empty())
+      continue;
     else if (Entry.Type != SecProfSummary && Entry.Type != SecFuncMetadata)
       return;
   }
@@ -1639,13 +1655,15 @@ void SampleProfileReaderExtBinaryBase::populateCache(
 
   bool StartPointsToOwnedVec =
       MD5SampleContextStart == MD5SampleContextTable.data();
-  auto &Snap = SharedCache->Snapshot.emplace(
-      ExtBinaryProfileCacheEntry::ParsedSnapshot{
+  auto &Snap =
+      SharedCache->Snapshot.emplace(ExtBinaryProfileCacheEntry::ParsedSnapshot{
           std::move(Allocator),
           NameTable.takeOwned(),
           std::move(MD5SampleContextTable),
           MD5SampleContextStart,
-          FuncOffsetTable.takeOwned(),
+          UsedList ? nullptr : FuncOffsetTable.takeOwned(),
+          UsedList ? FuncOffsetList.takeOwned() : nullptr,
+          UsedList,
           {ReplaySections.begin(), ReplaySections.end()},
           ProfileIsMD5,
           FunctionSamples::HasUniqSuffix,

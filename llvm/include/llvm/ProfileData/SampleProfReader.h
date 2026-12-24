@@ -1210,8 +1210,8 @@ private:
                                     const uint8_t *&DecompressBuf,
                                     uint64_t &DecompressBufSize);
   std::optional<std::error_code> tryReadFromCache();
-  void populateCache(ArrayRef<std::pair<SecHdrTableEntry, ArrayRef<uint8_t>>>
-                         ReplaySections);
+  void populateCache(
+      ArrayRef<std::pair<SecHdrTableEntry, ArrayRef<uint8_t>>> ReplaySections);
   void bindCachedTables();
 
   BumpPtrAllocator Allocator;
@@ -1266,7 +1266,8 @@ protected:
 
   /// The list version of FuncOffsetTable. This is used if every entry is
   /// being accessed.
-  std::vector<std::pair<SampleContext, uint64_t>> FuncOffsetList;
+  using FuncOffsetListTy = std::vector<std::pair<SampleContext, uint64_t>>;
+  MaybeOwnedPtr<FuncOffsetListTy> FuncOffsetList;
 
   /// The set containing the functions to use when compiling a module.
   DenseSet<StringRef> FuncsToUse;
@@ -1277,6 +1278,7 @@ public:
       : SampleProfileReaderBinary(std::move(B), C, Format) {
     FuncOffsetTable =
         std::make_unique<SampleProfileFuncOffsetTable>(InMemoryMode);
+    FuncOffsetList = std::make_unique<FuncOffsetListTy>();
   }
 
   /// Attach a non-owning pointer to the LLVMContext-scoped cache entry.

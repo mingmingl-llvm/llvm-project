@@ -1514,4 +1514,59 @@ TEST_F(SampleProfTest, ContextCacheExtBinary) {
   EXPECT_EQ(Read2->getTotalSamples(), 7711u);
 }
 
+TEST_F(SampleProfTest, ContextCacheExtBinaryWithRemapper) {
+  TempFile ProfileFile("context_cache_remap", "", "", /*Unique=*/true);
+  createWriter(SampleProfileFormat::SPF_Ext_Binary, ProfileFile.path());
+  static_cast<SampleProfileWriterExtBinary *>(Writer.get())
+      ->setToCompressAllSections();
+
+  FunctionSamples FooSamples;
+  FooSamples.setFunction(FunctionId("_Z3foov"));
+  FooSamples.addTotalSamples(7711);
+  FooSamples.addHeadSamples(610);
+  FooSamples.addBodySamples(1, 0, 610);
+  FunctionSamples::ProfileIsFS = true;
+
+  SampleProfileMap Profiles;
+  Profiles[FooSamples.getContext()] = FooSamples;
+  ASSERT_TRUE(NoError(Writer->write(Profiles)));
+  Writer->getOutputStream().flush();
+  FunctionSamples::ProfileIsFS = false;
+
+  TempFile RemapFile("context_cache_remap_rules", "", "name 3foo 3bar\n",
+                     /*Unique=*/true);
+
+  Module M("my_module", Context);
+  FunctionType *FnTy = FunctionType::get(Type::getVoidTy(Context), false);
+  M.getOrInsertFunction("_Z3barv", FnTy);
+
+  const char *Buf1Start = nullptr;
+  {
+    auto Reader1OrErr = SampleProfileReader::create(
+        ProfileFile.path(), Context, *vfs::getRealFileSystem(),
+        FSDiscriminatorPass::Base, RemapFile.path(), /*UseContextCache=*/true);
+    ASSERT_TRUE(NoError(Reader1OrErr.getError()));
+    auto Reader1 = std::move(*Reader1OrErr);
+    Buf1Start = Reader1->getBuffer()->getBufferStart();
+    Reader1->setModule(&M);
+    ASSERT_TRUE(NoError(Reader1->read()));
+    const FunctionSamples *Read1 = Reader1->getSamplesFor("_Z3foov");
+    ASSERT_NE(Read1, nullptr);
+    EXPECT_EQ(Read1->getTotalSamples(), 7711u);
+  }
+
+  auto Reader2OrErr = SampleProfileReader::create(
+      ProfileFile.path(), Context, *vfs::getRealFileSystem(),
+      FSDiscriminatorPass::Pass1, RemapFile.path(), /*UseContextCache=*/true);
+  ASSERT_TRUE(NoError(Reader2OrErr.getError()));
+  auto Reader2 = std::move(*Reader2OrErr);
+  EXPECT_EQ(Buf1Start, Reader2->getBuffer()->getBufferStart());
+  Reader2->setModule(&M);
+  ASSERT_TRUE(NoError(Reader2->read()));
+  EXPECT_TRUE(Reader2->profileIsFS());
+  const FunctionSamples *Read2 = Reader2->getSamplesFor("_Z3foov");
+  ASSERT_NE(Read2, nullptr);
+  EXPECT_EQ(Read2->getTotalSamples(), 7711u);
+}
+
 } // end anonymous namespace
