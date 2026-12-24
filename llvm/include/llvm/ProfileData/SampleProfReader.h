@@ -1014,16 +1014,44 @@ protected:
   /// Points to the end of the buffer.
   const uint8_t *End = nullptr;
 
-  /// Function name table. OwnedNameTable owns locally parsed tables; NameTable
-  /// is a non-owning raw pointer to either OwnedNameTable or the
-  /// LLVMContext-owned cache entry.
-  std::unique_ptr<SampleProfileNameTable> OwnedNameTable;
-  const SampleProfileNameTable *NameTable = nullptr;
+  /// Pointer that either owns a locally parsed table or borrows one owned by
+  /// LLVMContext's profile cache.
+  template <typename T> class MaybeOwnedPtr {
+    std::unique_ptr<T> Owned;
+    const T *Ptr = nullptr;
 
-  void setOwnedNameTable(std::unique_ptr<SampleProfileNameTable> Table) {
-    OwnedNameTable = std::move(Table);
-    NameTable = OwnedNameTable.get();
-  }
+  public:
+    MaybeOwnedPtr() = default;
+    MaybeOwnedPtr(const MaybeOwnedPtr &) = delete;
+    MaybeOwnedPtr &operator=(const MaybeOwnedPtr &) = delete;
+
+    MaybeOwnedPtr &operator=(std::unique_ptr<T> P) {
+      Owned = std::move(P);
+      Ptr = Owned.get();
+      return *this;
+    }
+    void borrow(const T *P) {
+      Owned.reset();
+      Ptr = P;
+    }
+    void reset() {
+      Owned.reset();
+      Ptr = nullptr;
+    }
+    std::unique_ptr<T> takeOwned() {
+      Ptr = nullptr;
+      return std::move(Owned);
+    }
+
+    const T *operator->() const { return Ptr; }
+    const T &operator*() const { return *Ptr; }
+    explicit operator bool() const { return Ptr != nullptr; }
+    bool isOwned() const { return Owned != nullptr; }
+    T *getOwned() { return Owned.get(); }
+  };
+
+  /// Function name table.
+  MaybeOwnedPtr<SampleProfileNameTable> NameTable;
 
   /// CSNameTable is used to save full context vectors. It is the backing buffer
   /// for SampleContextFrames.
@@ -1232,12 +1260,9 @@ protected:
   std::unique_ptr<ProfileSymbolList> ProfSymList;
 
   /// The table mapping from a function context's MD5 to the offset of its
-  /// FunctionSample towards file start. OwnedFuncOffsetTable owns locally
-  /// parsed tables; FuncOffsetTable is a non-owning raw pointer to either
-  /// OwnedFuncOffsetTable or the LLVMContext-owned cache entry.
+  /// FunctionSample towards file start.
   /// At most one of FuncOffsetTable and FuncOffsetList is populated.
-  std::unique_ptr<SampleProfileFuncOffsetTable> OwnedFuncOffsetTable;
-  const SampleProfileFuncOffsetTable *FuncOffsetTable = nullptr;
+  MaybeOwnedPtr<SampleProfileFuncOffsetTable> FuncOffsetTable;
 
   /// The list version of FuncOffsetTable. This is used if every entry is
   /// being accessed.
@@ -1250,9 +1275,8 @@ public:
   SampleProfileReaderExtBinaryBase(std::unique_ptr<MemoryBuffer> B,
                                    LLVMContext &C, SampleProfileFormat Format)
       : SampleProfileReaderBinary(std::move(B), C, Format) {
-    OwnedFuncOffsetTable =
+    FuncOffsetTable =
         std::make_unique<SampleProfileFuncOffsetTable>(InMemoryMode);
-    FuncOffsetTable = OwnedFuncOffsetTable.get();
   }
 
   /// Attach a non-owning pointer to the LLVMContext-scoped cache entry.
