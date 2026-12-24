@@ -108,9 +108,9 @@ struct ExtBinaryProfileCacheEntry {
 namespace {
 class ExtBinaryProfileCache final : public LLVMContext::SampleProfileCacheBase {
   StringMap<std::unique_ptr<ExtBinaryProfileCacheEntry>> Entries;
-  /// Keep replaced entries alive for the lifetime of LLVMContext so any
-  /// existing reader holding a non-owning pointer remains valid even if the
-  /// underlying file changes on disk between reads.
+  // Keep replaced entries alive for the lifetime of LLVMContext so any
+  // existing reader holding a non-owning pointer remains valid even if the
+  // underlying file changes on disk between reads.
   SmallVector<std::unique_ptr<ExtBinaryProfileCacheEntry>, 0> RetiredEntries;
 
 public:
@@ -2503,6 +2503,7 @@ SampleProfileReader::create(StringRef Filename, LLVMContext &C,
       }
     }
   }
+  // Fall back to reading the file if there is no cache.
   if (!Buffer) {
     auto BufferOrErr = setupMemoryBuffer(Filename, FS);
     if (std::error_code EC = BufferOrErr.getError())

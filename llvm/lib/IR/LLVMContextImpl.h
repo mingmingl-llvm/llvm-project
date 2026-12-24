@@ -1633,7 +1633,7 @@ public:
   /// The virtual file system used for inputs.
   IntrusiveRefCntPtr<vfs::FileSystem> FS;
 
-  /// Context-scoped cache for sample profile readers (owned by LLVMContext).
+  /// Cache for sample profile data across passes.
   std::unique_ptr<LLVMContext::SampleProfileCacheBase> SampleProfileCache;
 
   std::unique_ptr<DiagnosticHandler> DiagHandler;

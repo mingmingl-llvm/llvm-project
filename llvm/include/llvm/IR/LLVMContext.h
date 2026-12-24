@@ -282,16 +282,13 @@ public:
   LLVM_ABI IntrusiveRefCntPtr<vfs::FileSystem> getVirtualFileSystemPtr() const;
   LLVM_ABI void setVirtualFileSystem(IntrusiveRefCntPtr<vfs::FileSystem> FS);
 
-  /// Base class for an optional context-scoped sample profile cache owned by
-  /// LLVMContext so lib/IR does not depend on lib/ProfileData.
+  /// Caches the sample profile data across profile-use passes within one
+  /// compilation.
   class SampleProfileCacheBase {
   public:
     virtual ~SampleProfileCacheBase() = default;
   };
 
-  /// Context-scoped cache used by sample profile readers to share immutable
-  /// ExtBinary profile buffers and parsed data across IR and MIR passes within
-  /// a single compilation.
   LLVM_ABI SampleProfileCacheBase *getSampleProfileCache() const;
   LLVM_ABI void
   setSampleProfileCache(std::unique_ptr<SampleProfileCacheBase> Cache);

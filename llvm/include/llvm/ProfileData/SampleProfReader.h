@@ -688,8 +688,8 @@ public:
   /// Create a sample profile reader appropriate to the file format.
   /// Create a remapper underlying if RemapFilename is not empty.
   /// Parameter P specifies the FSDiscriminatorPass.
-  /// When UseContextCache is true, ExtBinary readers share immutable file
-  /// buffers on \p C across passes.
+  /// When \p UseContextCache is true, ext-binary profiles are parsed the first
+  /// time and cached in the llvm context for subsequent reads.
   LLVM_ABI static ErrorOr<std::unique_ptr<SampleProfileReader>>
   create(StringRef Filename, LLVMContext &C, vfs::FileSystem &FS,
          FSDiscriminatorPass P = FSDiscriminatorPass::Base,
