@@ -1607,54 +1607,9 @@ SampleProfileReaderExtBinaryBase::tryReadFromCache() {
   return sampleprof_error::success;
 }
 
-void SampleProfileReaderExtBinaryBase::tryPopulateCache(
-    ArrayRef<std::pair<SecHdrTableEntry, ArrayRef<uint8_t>>> ReplaySections) {
-  if (!SharedCache || SharedCache->Snapshot || !ProfileIsFS || ProfileIsCS ||
-      !M || !OwnedExtTables || !ExtTables->NameTable)
-    return;
-
-  // ParsedSnapshot stores one NameTable and one FuncOffsetTable/FuncOffsetList,
-  // so only cache profiles with a single active name, offset, and profile
-  // section (e.g., not both nested and flat sections active at once).
-  unsigned NumNameTables = 0, NumFuncOffsetTables = 0, NumProfileSections = 0;
-  bool HasFlatSection = false, HasProfileSymbolList = false;
-  for (const auto &Entry : SecHdrTable) {
-    if (!Entry.Size)
-      continue;
-    if (hasSecFlag(Entry, SecCommonFlags::SecFlagFlat)) {
-      HasFlatSection = true;
-      if (SkipFlatProf)
-        continue;
-    }
-    switch (Entry.Type) {
-    case SecNameTable:
-      ++NumNameTables;
-      break;
-    case SecFuncOffsetTable:
-    case SecCompositeFuncOffsetTable:
-      ++NumFuncOffsetTables;
-      break;
-    case SecLBRProfile:
-    case SecCompositeProfile:
-      ++NumProfileSections;
-      break;
-    case SecProfileSymbolList:
-      HasProfileSymbolList = true;
-      break;
-    case SecCSNameTable:
-      if (!CSNameTable.empty())
-        return;
-      break;
-    case SecProfSummary:
-    case SecFuncMetadata:
-      break;
-    default:
-      return;
-    }
-  }
-  if (NumNameTables != 1 || NumFuncOffsetTables != 1 || NumProfileSections != 1)
-    return;
-
+void SampleProfileReaderExtBinaryBase::populateCache(
+    ArrayRef<std::pair<SecHdrTableEntry, ArrayRef<uint8_t>>> ReplaySections,
+    bool HasFlatSection, bool HasProfileSymbolList) {
   SharedCache->Snapshot.emplace(ExtBinaryProfileCacheEntry::ParsedSnapshot{
       std::move(OwnedExtTables),
       useFuncOffsetList(),
@@ -1675,6 +1630,9 @@ std::error_code SampleProfileReaderExtBinaryBase::readImpl() {
   const uint8_t *BufStart =
       reinterpret_cast<const uint8_t *>(Buffer->getBufferStart());
   SmallVector<std::pair<SecHdrTableEntry, ArrayRef<uint8_t>>, 4> ReplaySections;
+  unsigned NumNameTables = 0, NumFuncOffsetTables = 0, NumProfileSections = 0;
+  bool HasFlatSection = false, HasProfileSymbolList = false;
+  bool HasUnsupportedSection = false;
 
   for (auto &Entry : SecHdrTable) {
     // Skip empty section.
@@ -1682,8 +1640,11 @@ std::error_code SampleProfileReaderExtBinaryBase::readImpl() {
       continue;
 
     // Skip sections without inlined functions when SkipFlatProf is true.
-    if (SkipFlatProf && hasSecFlag(Entry, SecCommonFlags::SecFlagFlat))
-      continue;
+    if (hasSecFlag(Entry, SecCommonFlags::SecFlagFlat)) {
+      HasFlatSection = true;
+      if (SkipFlatProf)
+        continue;
+    }
 
     const uint8_t *SecStart = BufStart + Entry.Offset;
     uint64_t SecSize = Entry.Size;
@@ -1715,9 +1676,34 @@ std::error_code SampleProfileReaderExtBinaryBase::readImpl() {
     if (Data != SecStart + SecSize)
       return sampleprof_error::malformed;
 
-    if (Entry.Type == SecProfSummary || Entry.Type == SecLBRProfile ||
-        Entry.Type == SecCompositeProfile || Entry.Type == SecFuncMetadata)
+    switch (Entry.Type) {
+    case SecNameTable:
+      ++NumNameTables;
+      break;
+    case SecFuncOffsetTable:
+    case SecCompositeFuncOffsetTable:
+      ++NumFuncOffsetTables;
+      break;
+    case SecProfSummary:
+    case SecFuncMetadata:
       ReplaySections.emplace_back(Entry, ArrayRef<uint8_t>(SecStart, SecSize));
+      break;
+    case SecLBRProfile:
+    case SecCompositeProfile:
+      ++NumProfileSections;
+      ReplaySections.emplace_back(Entry, ArrayRef<uint8_t>(SecStart, SecSize));
+      break;
+    case SecProfileSymbolList:
+      HasProfileSymbolList = true;
+      break;
+    case SecCSNameTable:
+      if (!CSNameTable.empty())
+        HasUnsupportedSection = true;
+      break;
+    default:
+      HasUnsupportedSection = true;
+      break;
+    }
 
     // Change the pointee of 'Data' from DecompressBuf to original Buffer.
     if (isCompressed) {
@@ -1726,7 +1712,16 @@ std::error_code SampleProfileReaderExtBinaryBase::readImpl() {
     }
   }
 
-  tryPopulateCache(ReplaySections);
+  // ParsedSnapshot stores one NameTable and one FuncOffsetTable/FuncOffsetList,
+  // so only cache profiles with a single active name, offset, and profile
+  // section (e.g., not both nested and flat sections active at once).
+  bool CanPopulateCache = SharedCache && !SharedCache->Snapshot &&
+                          ProfileIsFS && !ProfileIsCS && M && OwnedExtTables &&
+                          ExtTables->NameTable && !HasUnsupportedSection &&
+                          NumNameTables == 1 && NumFuncOffsetTables == 1 &&
+                          NumProfileSections == 1;
+  if (CanPopulateCache)
+    populateCache(ReplaySections, HasFlatSection, HasProfileSymbolList);
   return sampleprof_error::success;
 }
 
