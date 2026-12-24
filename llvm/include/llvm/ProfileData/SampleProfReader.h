@@ -911,11 +911,30 @@ private:
   std::list<SampleContextFrameVector> CSNameTable;
 };
 
+/// Parsed symbol/context lookup tables for binary sample profiles.
+struct BinaryProfileTables {
+  /// Function name table.
+  std::unique_ptr<SampleProfileNameTable> NameTable;
+
+  /// Table to cache MD5 values of sample contexts corresponding to
+  /// readSampleContextFromTable(), used to index into Profiles or
+  /// FuncOffsetTable.
+  std::vector<uint64_t> MD5SampleContextTable;
+
+  /// The starting address of the table of MD5 values of sample contexts. For
+  /// fixed length MD5 non-CS profile it is same as MD5NameMemStart because
+  /// hashes of non-CS contexts are already in the profile. Otherwise it points
+  /// to the start of MD5SampleContextTable.
+  const uint64_t *MD5SampleContextStart = nullptr;
+};
+
 class LLVM_ABI SampleProfileReaderBinary : public SampleProfileReader {
 public:
   SampleProfileReaderBinary(std::unique_ptr<MemoryBuffer> B, LLVMContext &C,
                             SampleProfileFormat Format = SPF_None)
-      : SampleProfileReader(std::move(B), C, Format) {}
+      : SampleProfileReader(std::move(B), C, Format),
+        OwnedBinaryTables(std::make_unique<BinaryProfileTables>()),
+        BinaryTables(OwnedBinaryTables.get()) {}
 
   /// Read and validate the file header.
   std::error_code readHeader() override;
@@ -927,23 +946,31 @@ public:
   /// or inline instance.
   llvm::iterator_range<SampleProfileNameTable::iterator>
   getNameTable() const override {
-    if (!NameTable)
+    if (!BinaryTables->NameTable)
       return {SampleProfileNameTable::iterator(),
               SampleProfileNameTable::iterator()};
-    return {NameTable->begin(), NameTable->end()};
+    return {BinaryTables->NameTable->begin(), BinaryTables->NameTable->end()};
   }
 
   bool contains(StringRef Key) const override {
-    assert(NameTable && "NameTable should be populated before querying");
-    return NameTable->contains(Key);
+    assert(BinaryTables->NameTable &&
+           "NameTable should be populated before querying");
+    return BinaryTables->NameTable->contains(Key);
   }
 
   bool contains(uint64_t GUID) const override {
-    assert(NameTable && "NameTable should be populated before querying");
-    return NameTable->contains(GUID);
+    assert(BinaryTables->NameTable &&
+           "NameTable should be populated before querying");
+    return BinaryTables->NameTable->contains(GUID);
   }
 
 protected:
+  /// Constructor for subclasses that own a derived BinaryProfileTables instance
+  /// and bind BinaryTables to it.
+  SampleProfileReaderBinary(std::unique_ptr<MemoryBuffer> B, LLVMContext &C,
+                            SampleProfileFormat Format,
+                            BinaryProfileTables *Tables)
+      : SampleProfileReader(std::move(B), C, Format), BinaryTables(Tables) {}
   /// Read a numeric value of type T from the profile.
   ///
   /// If an error occurs during decoding, a diagnostic message is emitted and
@@ -1014,23 +1041,14 @@ protected:
   /// Points to the end of the buffer.
   const uint8_t *End = nullptr;
 
-  /// Function name table.
-  std::unique_ptr<SampleProfileNameTable> NameTable;
-
   /// CSNameTable is used to save full context vectors. It is the backing buffer
   /// for SampleContextFrames.
   std::vector<SampleContextFrameVector> CSNameTable;
 
-  /// Table to cache MD5 values of sample contexts corresponding to
-  /// readSampleContextFromTable(), used to index into Profiles or
-  /// FuncOffsetTable.
-  std::vector<uint64_t> MD5SampleContextTable;
-
-  /// The starting address of the table of MD5 values of sample contexts. For
-  /// fixed length MD5 non-CS profile it is same as MD5NameMemStart because
-  /// hashes of non-CS contexts are already in the profile. Otherwise it points
-  /// to the start of MD5SampleContextTable.
-  const uint64_t *MD5SampleContextStart = nullptr;
+  /// Locally owned binary tables (null when a subclass owns a derived tables
+  /// object) and non-owning pointer to the active tables.
+  std::unique_ptr<BinaryProfileTables> OwnedBinaryTables;
+  BinaryProfileTables *BinaryTables = nullptr;
 
 private:
   std::error_code readSummaryEntry(std::vector<ProfileSummaryEntry> &Entries);
@@ -1163,6 +1181,23 @@ private:
 /// SampleProfileReaderExtBinaryBase/SampleProfileWriterExtBinaryBase.
 struct ExtBinaryProfileCacheEntry;
 
+/// Parsed lookup tables and decompressed section storage for ExtBinary sample
+/// profiles.
+struct ExtBinaryProfileTables : BinaryProfileTables {
+  BumpPtrAllocator Allocator;
+
+  /// The table mapping from a function context's MD5 to the offset of its
+  /// FunctionSample towards file start.
+  /// At most one of FuncOffsetTable and FuncOffsetList is populated.
+  std::optional<SampleProfileFuncOffsetTable> FuncOffsetTable;
+
+  /// The list version of FuncOffsetTable. This is used if every entry is
+  /// being accessed.
+  std::vector<std::pair<SampleContext, uint64_t>> FuncOffsetList;
+
+  ExtBinaryProfileTables() { FuncOffsetTable.emplace(InMemoryMode); }
+};
+
 class LLVM_ABI SampleProfileReaderExtBinaryBase
     : public SampleProfileReaderBinary {
 private:
@@ -1171,7 +1206,6 @@ private:
                                     const uint8_t *&DecompressBuf,
                                     uint64_t &DecompressBufSize);
 
-  BumpPtrAllocator Allocator;
   /// Non-owning pointer to the LLVMContext-owned cache entry for this file.
   ExtBinaryProfileCacheEntry *SharedCache = nullptr;
 
@@ -1212,14 +1246,10 @@ protected:
 
   std::unique_ptr<ProfileSymbolList> ProfSymList;
 
-  /// The table mapping from a function context's MD5 to the offset of its
-  /// FunctionSample towards file start.
-  /// At most one of FuncOffsetTable and FuncOffsetList is populated.
-  std::optional<SampleProfileFuncOffsetTable> FuncOffsetTable;
-
-  /// The list version of FuncOffsetTable. This is used if every entry is
-  /// being accessed.
-  std::vector<std::pair<SampleContext, uint64_t>> FuncOffsetList;
+  /// Locally owned ExtBinary tables and non-owning pointer to the active
+  /// tables.
+  std::unique_ptr<ExtBinaryProfileTables> OwnedExtTables;
+  ExtBinaryProfileTables *ExtTables = nullptr;
 
   /// The set containing the functions to use when compiling a module.
   DenseSet<StringRef> FuncsToUse;
@@ -1227,8 +1257,10 @@ protected:
 public:
   SampleProfileReaderExtBinaryBase(std::unique_ptr<MemoryBuffer> B,
                                    LLVMContext &C, SampleProfileFormat Format)
-      : SampleProfileReaderBinary(std::move(B), C, Format) {
-    FuncOffsetTable.emplace(InMemoryMode);
+      : SampleProfileReaderBinary(std::move(B), C, Format, /*Tables=*/nullptr),
+        OwnedExtTables(std::make_unique<ExtBinaryProfileTables>()),
+        ExtTables(OwnedExtTables.get()) {
+    BinaryTables = ExtTables;
   }
 
   /// Attach a non-owning pointer to the LLVMContext-scoped cache entry.

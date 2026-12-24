@@ -745,14 +745,14 @@ inline ErrorOr<size_t> SampleProfileReaderBinary::readStringIndex(T &Table) {
 
 ErrorOr<FunctionId>
 SampleProfileReaderBinary::readStringFromTable(size_t *RetIdx) {
-  if (!NameTable)
+  if (!BinaryTables->NameTable)
     return sampleprof_error::truncated_name_table;
-  auto Idx = readStringIndex(*NameTable);
+  auto Idx = readStringIndex(*BinaryTables->NameTable);
   if (std::error_code EC = Idx.getError())
     return EC;
   if (RetIdx)
     *RetIdx = *Idx;
-  return (*NameTable)[*Idx];
+  return (*BinaryTables->NameTable)[*Idx];
 }
 
 ErrorOr<SampleContextFrames>
@@ -784,14 +784,16 @@ SampleProfileReaderBinary::readSampleContextFromTable() {
   }
   // Since MD5SampleContextStart may point to the profile's file data, need to
   // make sure it is reading the same value on big endian CPU.
-  uint64_t Hash = support::endian::read64le(MD5SampleContextStart + Idx);
+  uint64_t Hash =
+      support::endian::read64le(BinaryTables->MD5SampleContextStart + Idx);
   // Lazy computing of hash value, write back to the table to cache it. Only
   // compute the context's hash value if it is being referenced for the first
   // time.
   if (Hash == 0) {
-    assert(MD5SampleContextStart == MD5SampleContextTable.data());
+    assert(BinaryTables->MD5SampleContextStart ==
+           BinaryTables->MD5SampleContextTable.data());
     Hash = Context.getHashCode();
-    support::endian::write64le(&MD5SampleContextTable[Idx], Hash);
+    support::endian::write64le(&BinaryTables->MD5SampleContextTable[Idx], Hash);
   }
   return std::make_pair(Context, Hash);
 }
@@ -1288,18 +1290,18 @@ std::error_code
 SampleProfileReaderExtBinaryBase::readEytzingerFuncOffsetTable(bool IsNested) {
   // If there are more than one function offset section, the profile associated
   // with the previous section has to be done reading before next one is read.
-  FuncOffsetTable.reset();
+  ExtTables->FuncOffsetTable.reset();
 
   size_t Size = End - Data;
-  size_t SpanSize = NameTable->getEytzingerSpan(IsNested).size();
+  size_t SpanSize = ExtTables->NameTable->getEytzingerSpan(IsNested).size();
   if (Size != SpanSize * sizeof(uint32_t))
     return sampleprof_error::malformed;
 
   auto *Array = reinterpret_cast<const support::ulittle32_t *>(Data);
   ArrayRef<support::ulittle32_t> Offsets(Array, SpanSize);
 
-  FuncOffsetTable.emplace(EytzingerMode, NameTable->getEytzingerSpan(IsNested),
-                          Offsets);
+  ExtTables->FuncOffsetTable.emplace(
+      EytzingerMode, ExtTables->NameTable->getEytzingerSpan(IsNested), Offsets);
 
   Data = End;
   return sampleprof_error::success;
@@ -1308,8 +1310,8 @@ SampleProfileReaderExtBinaryBase::readEytzingerFuncOffsetTable(bool IsNested) {
 std::error_code SampleProfileReaderExtBinaryBase::readLegacyFuncOffsetTable() {
   // If there are more than one function offset section, the profile associated
   // with the previous section has to be done reading before next one is read.
-  FuncOffsetTable.reset();
-  FuncOffsetList.clear();
+  ExtTables->FuncOffsetTable.reset();
+  ExtTables->FuncOffsetList.clear();
 
   auto Size = readNumber<uint64_t>();
   if (std::error_code EC = Size.getError())
@@ -1317,9 +1319,9 @@ std::error_code SampleProfileReaderExtBinaryBase::readLegacyFuncOffsetTable() {
 
   bool UseFuncOffsetList = useFuncOffsetList();
   if (UseFuncOffsetList)
-    FuncOffsetList.reserve(*Size);
+    ExtTables->FuncOffsetList.reserve(*Size);
   else
-    FuncOffsetTable.emplace(InMemoryMode, *Size);
+    ExtTables->FuncOffsetTable.emplace(InMemoryMode, *Size);
 
   for (uint64_t I = 0; I < *Size; ++I) {
     auto FContextHash(readSampleContextFromTable());
@@ -1332,11 +1334,11 @@ std::error_code SampleProfileReaderExtBinaryBase::readLegacyFuncOffsetTable() {
       return EC;
 
     if (UseFuncOffsetList)
-      FuncOffsetList.emplace_back(FContext, *Offset);
+      ExtTables->FuncOffsetList.emplace_back(FContext, *Offset);
     else
       // Because Porfiles replace existing value with new value if collision
       // happens, we also use the latest offset so that they are consistent.
-      FuncOffsetTable->insert(Hash, *Offset);
+      ExtTables->FuncOffsetTable->insert(Hash, *Offset);
   }
 
   return sampleprof_error::success;
@@ -1352,10 +1354,11 @@ std::error_code SampleProfileReaderExtBinaryBase::readFuncProfiles(
     }
   }
 
-  if (FuncOffsetTable && FuncOffsetTable->isEytzinger() &&
+  if (ExtTables->FuncOffsetTable && ExtTables->FuncOffsetTable->isEytzinger() &&
       useFuncOffsetList()) {
-    ArrayRef<support::ulittle32_t> Offsets = FuncOffsetTable->getFuncOffsets();
-    if (Offsets.size() != FuncOffsetTable->getExpectedSize())
+    ArrayRef<support::ulittle32_t> Offsets =
+        ExtTables->FuncOffsetTable->getFuncOffsets();
+    if (Offsets.size() != ExtTables->FuncOffsetTable->getExpectedSize())
       return sampleprof_error::malformed;
     for (const auto &[LocalIdx, RelOffset] : llvm::enumerate(Offsets)) {
       if (RelOffset == UINT32_MAX)
@@ -1383,7 +1386,7 @@ std::error_code SampleProfileReaderExtBinaryBase::readFuncProfiles(
     // traversing the trie, a link to the highest common ancestor node is
     // kept so that all of its decendants will be loaded.
     const SampleContext *CommonContext = nullptr;
-    for (const auto &NameOffset : FuncOffsetList) {
+    for (const auto &NameOffset : ExtTables->FuncOffsetList) {
       const auto &FContext = NameOffset.first;
       FunctionId FName = FContext.getFunction();
       StringRef FNameString;
@@ -1413,7 +1416,7 @@ std::error_code SampleProfileReaderExtBinaryBase::readFuncProfiles(
     assert(!useFuncOffsetList());
     for (auto Name : FuncsToUse) {
       auto GUID = MD5Hash(Name);
-      if (auto Offset = FuncOffsetTable->lookup(GUID)) {
+      if (auto Offset = ExtTables->FuncOffsetTable->lookup(GUID)) {
         const uint8_t *FuncProfileAddr = Start + *Offset;
         if (std::error_code EC = readFuncProfile(FuncProfileAddr, Profiles))
           return EC;
@@ -1421,7 +1424,7 @@ std::error_code SampleProfileReaderExtBinaryBase::readFuncProfiles(
     }
   } else if (Remapper) {
     assert(useFuncOffsetList());
-    for (auto NameOffset : FuncOffsetList) {
+    for (auto NameOffset : ExtTables->FuncOffsetList) {
       SampleContext FContext(NameOffset.first);
       auto FuncName = FContext.getFunction();
       StringRef FuncNameStr = FuncName.stringRef();
@@ -1443,7 +1446,7 @@ std::error_code SampleProfileReaderExtBinaryBase::readFuncProfiles(
   } else {
     assert(!useFuncOffsetList());
     for (auto Name : FuncsToUse) {
-      if (auto Offset = FuncOffsetTable->lookup(MD5Hash(Name))) {
+      if (auto Offset = ExtTables->FuncOffsetTable->lookup(MD5Hash(Name))) {
         const uint8_t *FuncProfileAddr = Start + *Offset;
         if (std::error_code EC = readFuncProfile(FuncProfileAddr, Profiles))
           return EC;
@@ -1534,7 +1537,7 @@ std::error_code SampleProfileReaderExtBinaryBase::decompressSection(
   if (!llvm::compression::zlib::isAvailable())
     return sampleprof_error::zlib_unavailable;
 
-  uint8_t *Buffer = Allocator.Allocate<uint8_t>(DecompressBufSize);
+  uint8_t *Buffer = ExtTables->Allocator.Allocate<uint8_t>(DecompressBufSize);
   size_t UCSize = DecompressBufSize;
   llvm::Error E = compression::zlib::decompress(ArrayRef(Data, *CompressSize),
                                                 Buffer, UCSize);
@@ -1616,14 +1619,14 @@ std::error_code SampleProfileReaderBinary::readNameTable() {
   std::vector<FunctionId> TableVec;
   TableVec.reserve(*Size);
   if (!ProfileIsCS) {
-    MD5SampleContextTable.clear();
+    BinaryTables->MD5SampleContextTable.clear();
     if (UseMD5)
-      MD5SampleContextTable.reserve(*Size);
+      BinaryTables->MD5SampleContextTable.reserve(*Size);
     else
       // If we are using strings, delay MD5 computation since only a portion of
       // names are used by top level functions. Use 0 to indicate MD5 value is
       // to be calculated as no known string has a MD5 value of 0.
-      MD5SampleContextTable.resize(*Size);
+      BinaryTables->MD5SampleContextTable.resize(*Size);
   }
   for (size_t I = 0; I < *Size; ++I) {
     auto Name(readString());
@@ -1632,18 +1635,19 @@ std::error_code SampleProfileReaderBinary::readNameTable() {
     if (UseMD5) {
       FunctionId FID(*Name);
       if (!ProfileIsCS)
-        MD5SampleContextTable.emplace_back(FID.getHashCode());
+        BinaryTables->MD5SampleContextTable.emplace_back(FID.getHashCode());
       TableVec.emplace_back(FID);
     } else
       TableVec.push_back(FunctionId(*Name));
   }
   if (!ProfileIsCS)
-    MD5SampleContextStart = MD5SampleContextTable.data();
+    BinaryTables->MD5SampleContextStart =
+        BinaryTables->MD5SampleContextTable.data();
   if (UseMD5)
-    NameTable =
+    BinaryTables->NameTable =
         std::make_unique<MD5SampleProfileNameTable>(std::move(TableVec));
   else
-    NameTable =
+    BinaryTables->NameTable =
         std::make_unique<StringSampleProfileNameTable>(std::move(TableVec));
   return sampleprof_error::success;
 }
@@ -1686,12 +1690,12 @@ std::error_code SampleProfileReaderExtBinaryBase::readNameTableSecEytzinger(
   if (static_cast<size_t>(End - Data) < TotalEntries * sizeof(uint64_t))
     return sampleprof_error::truncated;
 
-  NameTable = std::make_unique<EytzingerSampleProfileNameTable>(
+  ExtTables->NameTable = std::make_unique<EytzingerSampleProfileNameTable>(
       reinterpret_cast<const support::ulittle64_t *>(Data), NumNested, NumFlat,
       NumInlinees);
 
   if (!ProfileIsCS)
-    MD5SampleContextStart = reinterpret_cast<const uint64_t *>(Data);
+    ExtTables->MD5SampleContextStart = reinterpret_cast<const uint64_t *>(Data);
   Data = Data + TotalEntries * sizeof(uint64_t);
   return sampleprof_error::success;
 }
@@ -1713,7 +1717,8 @@ SampleProfileReaderExtBinaryBase::readNameTableSecLegacy(bool IsMD5,
       return sampleprof_error::truncated;
 
     if (LazyLoadNameTable) {
-      NameTable = std::make_unique<LazySampleProfileNameTable>(Data, *Size);
+      ExtTables->NameTable =
+          std::make_unique<LazySampleProfileNameTable>(Data, *Size);
     } else {
       std::vector<FunctionId> TableVec;
       TableVec.reserve(*Size);
@@ -1723,11 +1728,12 @@ SampleProfileReaderExtBinaryBase::readNameTableSecLegacy(bool IsMD5,
             Data + I * sizeof(uint64_t), endianness::little);
         TableVec.emplace_back(FunctionId(FID));
       }
-      NameTable =
+      ExtTables->NameTable =
           std::make_unique<MD5SampleProfileNameTable>(std::move(TableVec));
     }
     if (!ProfileIsCS)
-      MD5SampleContextStart = reinterpret_cast<const uint64_t *>(Data);
+      ExtTables->MD5SampleContextStart =
+          reinterpret_cast<const uint64_t *>(Data);
     Data = Data + (*Size) * sizeof(uint64_t);
     return sampleprof_error::success;
   }
@@ -1741,18 +1747,19 @@ SampleProfileReaderExtBinaryBase::readNameTableSecLegacy(bool IsMD5,
     std::vector<FunctionId> TableVec;
     TableVec.reserve(*Size);
     if (!ProfileIsCS)
-      MD5SampleContextTable.resize(*Size);
+      ExtTables->MD5SampleContextTable.resize(*Size);
     for (size_t I = 0; I < *Size; ++I) {
       auto FID = readNumber<uint64_t>();
       if (std::error_code EC = FID.getError())
         return EC;
       if (!ProfileIsCS)
-        support::endian::write64le(&MD5SampleContextTable[I], *FID);
+        support::endian::write64le(&ExtTables->MD5SampleContextTable[I], *FID);
       TableVec.emplace_back(FunctionId(*FID));
     }
     if (!ProfileIsCS)
-      MD5SampleContextStart = MD5SampleContextTable.data();
-    NameTable =
+      ExtTables->MD5SampleContextStart =
+          ExtTables->MD5SampleContextTable.data();
+    ExtTables->NameTable =
         std::make_unique<MD5SampleProfileNameTable>(std::move(TableVec));
     return sampleprof_error::success;
   }
@@ -1775,9 +1782,9 @@ std::error_code SampleProfileReaderExtBinaryBase::readCSNameTableSec() {
     // Delay MD5 computation of CS context until they are needed. Use 0 to
     // indicate MD5 value is to be calculated as no known string has a MD5
     // value of 0.
-    MD5SampleContextTable.clear();
-    MD5SampleContextTable.resize(*Size);
-    MD5SampleContextStart = MD5SampleContextTable.data();
+    ExtTables->MD5SampleContextTable.clear();
+    ExtTables->MD5SampleContextTable.resize(*Size);
+    ExtTables->MD5SampleContextStart = ExtTables->MD5SampleContextTable.data();
   }
   for (size_t I = 0; I < *Size; ++I) {
     CSNameTable.emplace_back(SampleContextFrameVector());
