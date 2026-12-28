@@ -1167,7 +1167,17 @@ private:
                                     const uint8_t *&DecompressBuf,
                                     uint64_t &DecompressBufSize);
 
+  struct PendingCompressedSection {
+    const uint8_t *SecStart = nullptr;
+    uint64_t SecSize = 0;
+  };
+
+  /// Decompress PendingProfileSec on first demand and update ProfileSecRange,
+  /// Start, Data, and End.
+  std::error_code ensureProfileSectionDecompressed(const uint8_t *&Start);
+
   BumpPtrAllocator Allocator;
+  PendingCompressedSection PendingProfileSec;
 
 protected:
   std::vector<SecHdrTableEntry> SecHdrTable;
