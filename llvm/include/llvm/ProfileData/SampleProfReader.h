@@ -491,6 +491,7 @@ public:
 
 class StringSampleProfileNameTable final : public SampleProfileNameTable {
   std::vector<FunctionId> Vec;
+  mutable std::optional<bool> IsSorted;
   mutable std::optional<DenseSet<StringRef>> NameSet;
 
 public:
@@ -507,6 +508,16 @@ public:
   }
 
   bool contains(StringRef Key) const override {
+    if (!IsSorted)
+      IsSorted = llvm::is_sorted(Vec, [](FunctionId A, FunctionId B) {
+        return A.stringRef() < B.stringRef();
+      });
+    if (*IsSorted) {
+      auto It = llvm::lower_bound(Vec, Key, [](FunctionId A, StringRef B) {
+        return A.stringRef() < B;
+      });
+      return It != Vec.end() && It->stringRef() == Key;
+    }
     return getOrCreateSet(NameSet, Vec, GetFunctionIdString).contains(Key);
   }
 };
