@@ -995,8 +995,10 @@ protected:
   ErrorOr<SampleContextFrames> readContextFromTable(size_t *RetIdx = nullptr);
 
   /// Read a context indirectly via the CSNameTable if the profile has context,
-  /// otherwise same as readStringFromTable, also return its hash value.
-  ErrorOr<std::pair<SampleContext, uint64_t>> readSampleContextFromTable();
+  /// otherwise same as readStringFromTable. When \p ComputeHash is true, also
+  /// return its (lazily cached) MD5 hash value; otherwise return 0.
+  ErrorOr<std::pair<SampleContext, uint64_t>>
+  readSampleContextFromTable(bool ComputeHash = true);
 
   /// Read all virtual functions' vtable access counts for \p FProfile.
   std::error_code readCallsiteVTableProf(FunctionSamples &FProfile);

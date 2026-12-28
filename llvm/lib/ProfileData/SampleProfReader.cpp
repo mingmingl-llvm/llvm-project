@@ -693,7 +693,7 @@ SampleProfileReaderBinary::readContextFromTable(size_t *RetIdx) {
 }
 
 ErrorOr<std::pair<SampleContext, uint64_t>>
-SampleProfileReaderBinary::readSampleContextFromTable() {
+SampleProfileReaderBinary::readSampleContextFromTable(bool ComputeHash) {
   SampleContext Context;
   size_t Idx;
   if (ProfileIsCS) {
@@ -706,6 +706,14 @@ SampleProfileReaderBinary::readSampleContextFromTable() {
     if (std::error_code EC = FName.getError())
       return EC;
     Context = SampleContext(*FName);
+  }
+  if (!ComputeHash)
+    return std::make_pair(Context, 0);
+  if (!MD5SampleContextStart) {
+    assert(!ProfileIsCS && NameTable);
+    if (MD5SampleContextTable.empty())
+      MD5SampleContextTable.resize(NameTable->size());
+    MD5SampleContextStart = MD5SampleContextTable.data();
   }
   // Since MD5SampleContextStart may point to the profile's file data, need to
   // make sure it is reading the same value on big endian CPU.
@@ -1247,7 +1255,8 @@ std::error_code SampleProfileReaderExtBinaryBase::readLegacyFuncOffsetTable() {
     FuncOffsetTable.emplace(InMemoryMode, *Size);
 
   for (uint64_t I = 0; I < *Size; ++I) {
-    auto FContextHash(readSampleContextFromTable());
+    auto FContextHash(
+        readSampleContextFromTable(/*ComputeHash=*/!UseFuncOffsetList));
     if (std::error_code EC = FContextHash.getError())
       return EC;
 
@@ -1544,11 +1553,9 @@ std::error_code SampleProfileReaderBinary::readNameTable() {
     MD5SampleContextTable.clear();
     if (UseMD5)
       MD5SampleContextTable.reserve(*Size);
-    else
-      // If we are using strings, delay MD5 computation since only a portion of
-      // names are used by top level functions. Use 0 to indicate MD5 value is
-      // to be calculated as no known string has a MD5 value of 0.
-      MD5SampleContextTable.resize(*Size);
+    // For string name tables, delay allocating and zeroing MD5SampleContextTable
+    // until readSampleContextFromTable() actually needs a hash value. Use 0 to
+    // indicate MD5 value is to be calculated as no known string has MD5 of 0.
   }
   for (size_t I = 0; I < *Size; ++I) {
     auto Name(readString());
@@ -1563,7 +1570,7 @@ std::error_code SampleProfileReaderBinary::readNameTable() {
       TableVec.push_back(FunctionId(*Name));
   }
   if (!ProfileIsCS)
-    MD5SampleContextStart = MD5SampleContextTable.data();
+    MD5SampleContextStart = UseMD5 ? MD5SampleContextTable.data() : nullptr;
   if (UseMD5)
     NameTable =
         std::make_unique<MD5SampleProfileNameTable>(std::move(TableVec));
@@ -1766,11 +1773,12 @@ SampleProfileReaderExtBinaryBase::readFuncMetadata(FunctionSamples *FProfile) {
         if (std::error_code EC = Discriminator.getError())
           return EC;
 
-        auto FContextHash(readSampleContextFromTable());
+        auto FContextHash(readSampleContextFromTable(/*ComputeHash=*/false));
         if (std::error_code EC = FContextHash.getError())
           return EC;
 
         auto &[FContext, Hash] = *FContextHash;
+        (void)Hash;
         FunctionSamples *CalleeProfile = nullptr;
         if (FProfile) {
           CalleeProfile = const_cast<FunctionSamples *>(
