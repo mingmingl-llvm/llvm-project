@@ -491,6 +491,7 @@ public:
 
 class StringSampleProfileNameTable final : public SampleProfileNameTable {
   std::vector<FunctionId> Vec;
+  mutable std::optional<bool> IsSorted;
   mutable std::optional<DenseSet<StringRef>> NameSet;
 
 public:
@@ -507,6 +508,16 @@ public:
   }
 
   bool contains(StringRef Key) const override {
+    if (!IsSorted)
+      IsSorted = llvm::is_sorted(Vec, [](FunctionId A, FunctionId B) {
+        return A.stringRef() < B.stringRef();
+      });
+    if (*IsSorted) {
+      auto It = llvm::lower_bound(Vec, Key, [](FunctionId A, StringRef B) {
+        return A.stringRef() < B;
+      });
+      return It != Vec.end() && It->stringRef() == Key;
+    }
     return getOrCreateSet(NameSet, Vec, GetFunctionIdString).contains(Key);
   }
 };
@@ -760,6 +771,11 @@ public:
   /// Don't read profile without context if the flag is set.
   void setSkipFlatProf(bool Skip) { SkipFlatProf = Skip; }
 
+  /// Skip reading all non-summary ExtBinary section payloads (preserving
+  /// observable section-header flags), e.g. when a module has no defined
+  /// functions.
+  void setSkipProfilePayloads(bool Skip) { SkipProfilePayloads = Skip; }
+
   /// Return whether any name in the profile contains ".__uniq." suffix.
   virtual bool hasUniqSuffix() { return false; }
 
@@ -882,6 +898,10 @@ protected:
   /// If SkipFlatProf is true, skip functions marked with !Flat in text mode or
   /// sections with SecFlagFlat flag in ExtBinary mode.
   bool SkipFlatProf = false;
+
+  /// If true, skip all non-summary ExtBinary section payloads while preserving
+  /// observable section-header flags.
+  bool SkipProfilePayloads = false;
 };
 
 class LLVM_ABI SampleProfileReaderText : public SampleProfileReader {
@@ -995,8 +1015,10 @@ protected:
   ErrorOr<SampleContextFrames> readContextFromTable(size_t *RetIdx = nullptr);
 
   /// Read a context indirectly via the CSNameTable if the profile has context,
-  /// otherwise same as readStringFromTable, also return its hash value.
-  ErrorOr<std::pair<SampleContext, uint64_t>> readSampleContextFromTable();
+  /// otherwise same as readStringFromTable. When \p ComputeHash is true, also
+  /// return its (lazily cached) MD5 hash value; otherwise return 0.
+  ErrorOr<std::pair<SampleContext, uint64_t>>
+  readSampleContextFromTable(bool ComputeHash = true);
 
   /// Read all virtual functions' vtable access counts for \p FProfile.
   std::error_code readCallsiteVTableProf(FunctionSamples &FProfile);
@@ -1167,7 +1189,17 @@ private:
                                     const uint8_t *&DecompressBuf,
                                     uint64_t &DecompressBufSize);
 
+  struct PendingCompressedSection {
+    const uint8_t *SecStart = nullptr;
+    uint64_t SecSize = 0;
+  };
+
+  /// Decompress PendingProfileSec on first demand and update ProfileSecRange,
+  /// Start, Data, and End.
+  std::error_code ensureProfileSectionDecompressed(const uint8_t *&Start);
+
   BumpPtrAllocator Allocator;
+  PendingCompressedSection PendingProfileSec;
 
 protected:
   std::vector<SecHdrTableEntry> SecHdrTable;
