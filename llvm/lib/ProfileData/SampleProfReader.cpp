@@ -1267,9 +1267,41 @@ std::error_code SampleProfileReaderExtBinaryBase::readLegacyFuncOffsetTable() {
   return sampleprof_error::success;
 }
 
+std::error_code
+SampleProfileReaderExtBinaryBase::ensureProfileSectionDecompressed(
+    const uint8_t *&Start) {
+  if (!PendingProfileSec.SecStart)
+    return sampleprof_error::success;
+  const uint8_t *DecompressBuf = nullptr;
+  uint64_t DecompressBufSize = 0;
+  if (std::error_code EC = decompressSection(PendingProfileSec.SecStart,
+                                             PendingProfileSec.SecSize,
+                                             DecompressBuf, DecompressBufSize))
+    return EC;
+  PendingProfileSec = {};
+  ProfileSecRange.Start = DecompressBuf;
+  ProfileSecRange.End = DecompressBuf + DecompressBufSize;
+  Start = ProfileSecRange.Start;
+  Data = ProfileSecRange.Start;
+  End = ProfileSecRange.End;
+  return sampleprof_error::success;
+}
+
 std::error_code SampleProfileReaderExtBinaryBase::readFuncProfiles(
     const DenseSet<StringRef> &FuncsToUse, SampleProfileMap &Profiles) {
   const uint8_t *Start = Data;
+  auto LoadProfileAt = [&](uint64_t RelOffset,
+                           SampleProfileMap &Target) -> std::error_code {
+    if (PendingProfileSec.SecStart)
+      if (std::error_code EC = ensureProfileSectionDecompressed(Start))
+        return EC;
+    return readFuncProfile(Start + RelOffset, Target);
+  };
+
+  if (FuncsToUse.empty() && !Remapper &&
+      !(FuncOffsetTable && FuncOffsetTable->isEytzinger() &&
+        useFuncOffsetList()))
+    return sampleprof_error::success;
 
   if (Remapper) {
     for (auto Name : FuncsToUse) {
@@ -1285,8 +1317,7 @@ std::error_code SampleProfileReaderExtBinaryBase::readFuncProfiles(
     for (const auto &[LocalIdx, RelOffset] : llvm::enumerate(Offsets)) {
       if (RelOffset == UINT32_MAX)
         continue;
-      const uint8_t *FuncProfileAddr = Start + RelOffset;
-      if (std::error_code EC = readFuncProfile(FuncProfileAddr, Profiles))
+      if (std::error_code EC = LoadProfileAt(RelOffset, Profiles))
         return EC;
     }
     return sampleprof_error::success;
@@ -1329,8 +1360,8 @@ std::error_code SampleProfileReaderExtBinaryBase::readFuncProfiles(
           (CommonContext && CommonContext->isPrefixOf(FContext))) {
         // Load profile for the current context which originated from
         // the common ancestor.
-        const uint8_t *FuncProfileAddr = Start + NameOffset.second;
-        if (std::error_code EC = readFuncProfile(FuncProfileAddr))
+        if (std::error_code EC =
+                LoadProfileAt(NameOffset.second, this->Profiles))
           return EC;
       }
     }
@@ -1339,8 +1370,7 @@ std::error_code SampleProfileReaderExtBinaryBase::readFuncProfiles(
     for (auto Name : FuncsToUse) {
       auto GUID = MD5Hash(Name);
       if (auto Offset = FuncOffsetTable->lookup(GUID)) {
-        const uint8_t *FuncProfileAddr = Start + *Offset;
-        if (std::error_code EC = readFuncProfile(FuncProfileAddr, Profiles))
+        if (std::error_code EC = LoadProfileAt(*Offset, Profiles))
           return EC;
       }
     }
@@ -1361,16 +1391,14 @@ std::error_code SampleProfileReaderExtBinaryBase::readFuncProfiles(
       if (!AllowRereadLoadedProfile &&
           Profiles.find(FContext) != Profiles.end())
         continue;
-      const uint8_t *FuncProfileAddr = Start + NameOffset.second;
-      if (std::error_code EC = readFuncProfile(FuncProfileAddr, Profiles))
+      if (std::error_code EC = LoadProfileAt(NameOffset.second, Profiles))
         return EC;
     }
   } else {
     assert(!useFuncOffsetList());
     for (auto Name : FuncsToUse) {
       if (auto Offset = FuncOffsetTable->lookup(MD5Hash(Name))) {
-        const uint8_t *FuncProfileAddr = Start + *Offset;
-        if (std::error_code EC = readFuncProfile(FuncProfileAddr, Profiles))
+        if (std::error_code EC = LoadProfileAt(*Offset, Profiles))
           return EC;
       }
     }
@@ -1485,24 +1513,42 @@ std::error_code SampleProfileReaderExtBinaryBase::readImpl() {
     const uint8_t *SecStart = BufStart + Entry.Offset;
     uint64_t SecSize = Entry.Size;
 
+    const bool IsProfileSec =
+        Entry.Type == SecLBRProfile || Entry.Type == SecCompositeProfile;
+    if (IsProfileSec)
+      PendingProfileSec = {};
+
     // If the section is compressed, decompress it into a buffer
     // DecompressBuf before reading the actual data. The pointee of
     // 'Data' will be changed to buffer hold by DecompressBuf
     // temporarily when reading the actual data.
     bool isCompressed = hasSecFlag(Entry, SecCommonFlags::SecFlagCompress);
+    bool DeferredProfileDecompress = false;
     if (isCompressed) {
-      const uint8_t *DecompressBuf;
-      uint64_t DecompressBufSize;
-      if (std::error_code EC = decompressSection(
-              SecStart, SecSize, DecompressBuf, DecompressBufSize))
-        return EC;
-      SecStart = DecompressBuf;
-      SecSize = DecompressBufSize;
+      if (IsProfileSec && M) {
+        if (!llvm::compression::zlib::isAvailable())
+          return sampleprof_error::zlib_unavailable;
+        // Defer decompressing the profile payload until a matching function is
+        // actually loaded so modules with zero matches skip zlib completely.
+        PendingProfileSec = {SecStart, SecSize};
+        DeferredProfileDecompress = true;
+        SecStart = nullptr;
+        SecSize = 0;
+      } else {
+        const uint8_t *DecompressBuf;
+        uint64_t DecompressBufSize;
+        if (std::error_code EC = decompressSection(
+                SecStart, SecSize, DecompressBuf, DecompressBufSize))
+          return EC;
+        SecStart = DecompressBuf;
+        SecSize = DecompressBufSize;
+      }
     }
 
     if (std::error_code EC = readOneSection(SecStart, SecSize, Entry))
       return EC;
-    if (Data != SecStart + SecSize)
+    if (DeferredProfileDecompress ? (Data != ProfileSecRange.End)
+                                  : (Data != SecStart + SecSize))
       return sampleprof_error::malformed;
 
     // Change the pointee of 'Data' from DecompressBuf to original Buffer.
