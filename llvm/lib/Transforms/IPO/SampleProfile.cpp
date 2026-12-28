@@ -1904,6 +1904,8 @@ bool SampleProfileLoader::doInitialization(Module &M,
   }
   Reader = std::move(ReaderOrErr.get());
   Reader->setSkipFlatProf(LTOPhase == ThinOrFullLTOPhase::ThinLTOPostLink);
+  if (llvm::all_of(M, [](const Function &F) { return F.isDeclaration(); }))
+    Reader->setSkipProfilePayloads(true);
   // set module before reading the profile so reader may be able to only
   // read the function profiles which are used by the current module.
   Reader->setModule(&M);
