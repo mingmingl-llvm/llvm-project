@@ -1482,6 +1482,24 @@ std::error_code SampleProfileReaderExtBinaryBase::readImpl() {
     if (SkipFlatProf && hasSecFlag(Entry, SecCommonFlags::SecFlagFlat))
       continue;
 
+    if (SkipProfilePayloads && Entry.Type != SecProfSummary) {
+      // Preserve section-header flags observable by callers and read() without
+      // decompressing or parsing payloads that the caller will ignore.
+      if (Entry.Type == SecNameTable) {
+        ProfileIsMD5 = ProfileIsMD5 ||
+                       hasSecFlag(Entry, SecNameTableFlags::SecFlagMD5Name);
+        FunctionSamples::HasUniqSuffix =
+            hasSecFlag(Entry, SecNameTableFlags::SecFlagUniqSuffix);
+      } else if (Entry.Type == SecFuncMetadata) {
+        ProfileIsProbeBased =
+            hasSecFlag(Entry, SecFuncMetadataFlags::SecFlagIsProbeBased);
+        FunctionSamples::ProfileIsProbeBased = ProfileIsProbeBased;
+        ProfileHasAttribute =
+            hasSecFlag(Entry, SecFuncMetadataFlags::SecFlagHasAttribute);
+      }
+      continue;
+    }
+
     const uint8_t *SecStart = BufStart + Entry.Offset;
     uint64_t SecSize = Entry.Size;
 

@@ -288,6 +288,8 @@ bool MIRProfileLoader::doInitialization(Module &M) {
   }
 
   Reader = std::move(ReaderOrErr.get());
+  if (llvm::all_of(M, [](const Function &F) { return F.isDeclaration(); }))
+    Reader->setSkipProfilePayloads(true);
   Reader->setModule(&M);
   ProfileIsValid = (Reader->read() == sampleprof_error::success);
 
