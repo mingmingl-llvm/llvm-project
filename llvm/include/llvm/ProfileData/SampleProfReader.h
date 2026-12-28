@@ -439,6 +439,13 @@ public:
     return getOrCreateSet(GUIDSet, *this, GetFunctionIdHash).contains(GUID);
   }
 
+  /// Return the underlying contiguous FunctionId slice when eagerly stored.
+  virtual ArrayRef<FunctionId> asArrayRef() const { return {}; }
+
+  /// Return the contiguous buffer of back-to-back NUL-terminated strings
+  /// backing a string name table, or empty if unavailable.
+  virtual StringRef getContiguousStringBuffer() const { return {}; }
+
   iterator begin() const { return iterator(this, 0); }
   iterator end() const { return iterator(this, size()); }
 
@@ -491,13 +498,16 @@ public:
 
 class StringSampleProfileNameTable final : public SampleProfileNameTable {
   std::vector<FunctionId> Vec;
+  StringRef RawBuffer;
   mutable std::optional<DenseSet<StringRef>> NameSet;
 
 public:
-  explicit StringSampleProfileNameTable(std::vector<FunctionId> &&Vec)
-      : Vec(std::move(Vec)) {}
-  explicit StringSampleProfileNameTable(const std::vector<FunctionId> &Vec)
-      : Vec(Vec) {}
+  explicit StringSampleProfileNameTable(std::vector<FunctionId> &&Vec,
+                                        StringRef RawBuffer = {})
+      : Vec(std::move(Vec)), RawBuffer(RawBuffer) {}
+  explicit StringSampleProfileNameTable(const std::vector<FunctionId> &Vec,
+                                        StringRef RawBuffer = {})
+      : Vec(Vec), RawBuffer(RawBuffer) {}
 
   size_t size() const override { return Vec.size(); }
 
@@ -505,6 +515,10 @@ public:
     assert(Idx < Vec.size() && "Index out of bounds");
     return Vec[Idx];
   }
+
+  ArrayRef<FunctionId> asArrayRef() const override { return Vec; }
+
+  StringRef getContiguousStringBuffer() const override { return RawBuffer; }
 
   bool contains(StringRef Key) const override {
     return getOrCreateSet(NameSet, Vec, GetFunctionIdString).contains(Key);
@@ -732,6 +746,11 @@ public:
     return {SampleProfileNameTable::iterator(),
             SampleProfileNameTable::iterator()};
   }
+  /// Return the contiguous FunctionId array for the name table, if available.
+  virtual ArrayRef<FunctionId> getNameTableEntries() const { return {}; }
+  /// Return the contiguous buffer of NUL-terminated strings backing the name
+  /// table, if available.
+  virtual StringRef getNameTableBuffer() const { return {}; }
   virtual bool dumpSectionInfo(raw_ostream &OS = dbgs()) { return false; };
   virtual bool contains(StringRef Key) const { return false; }
   virtual bool contains(uint64_t GUID) const { return false; }
@@ -929,6 +948,14 @@ public:
       return {SampleProfileNameTable::iterator(),
               SampleProfileNameTable::iterator()};
     return {NameTable->begin(), NameTable->end()};
+  }
+
+  ArrayRef<FunctionId> getNameTableEntries() const override {
+    return NameTable ? NameTable->asArrayRef() : ArrayRef<FunctionId>();
+  }
+
+  StringRef getNameTableBuffer() const override {
+    return NameTable ? NameTable->getContiguousStringBuffer() : StringRef();
   }
 
   bool contains(StringRef Key) const override {
