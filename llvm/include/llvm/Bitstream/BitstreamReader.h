@@ -180,71 +180,38 @@ public:
   /// or are near the end of the stream.
   LLVM_ABI Expected<word_t> readSlow(unsigned NumBits);
 
-  Expected<uint32_t> ReadVBR(const unsigned NumBits) {
-    Expected<unsigned> MaybeRead = Read(NumBits);
-    if (!MaybeRead)
-      return MaybeRead;
-    uint32_t Piece = MaybeRead.get();
-
+  template <typename T> Expected<T> readVBRImpl(const unsigned NumBits) {
     assert(NumBits <= 32 && NumBits >= 1 && "Invalid NumBits value");
-    const uint32_t MaskBitOrder = (NumBits - 1);
-    const uint32_t Mask = 1UL << MaskBitOrder;
+    constexpr unsigned ResultBits = sizeof(T) * 8;
+    const uint32_t Mask = 1UL << (NumBits - 1);
 
-    if ((Piece & Mask) == 0)
-      return Piece;
-
-    uint32_t Result = 0;
+    T Result = 0;
     unsigned NextBit = 0;
     while (true) {
-      Result |= (Piece & (Mask - 1)) << NextBit;
+      Expected<word_t> MaybeRead = Read(NumBits);
+      if (!MaybeRead)
+        return MaybeRead.takeError();
+      uint32_t Piece = MaybeRead.get();
+      Result |= T(Piece & (Mask - 1)) << NextBit;
 
       if ((Piece & Mask) == 0)
         return Result;
 
-      NextBit += NumBits-1;
-      if (NextBit >= 32)
+      NextBit += NumBits - 1;
+      if (NextBit >= ResultBits)
         return createStringError(std::errc::illegal_byte_sequence,
                                  "Unterminated VBR");
-
-      MaybeRead = Read(NumBits);
-      if (!MaybeRead)
-        return MaybeRead;
-      Piece = MaybeRead.get();
     }
+  }
+
+  Expected<uint32_t> ReadVBR(const unsigned NumBits) {
+    return readVBRImpl<uint32_t>(NumBits);
   }
 
   // Read a VBR that may have a value up to 64-bits in size. The chunk size of
   // the VBR must still be <= 32 bits though.
   Expected<uint64_t> ReadVBR64(const unsigned NumBits) {
-    Expected<uint64_t> MaybeRead = Read(NumBits);
-    if (!MaybeRead)
-      return MaybeRead;
-    uint32_t Piece = MaybeRead.get();
-    assert(NumBits <= 32 && NumBits >= 1 && "Invalid NumBits value");
-    const uint32_t MaskBitOrder = (NumBits - 1);
-    const uint32_t Mask = 1UL << MaskBitOrder;
-
-    if ((Piece & Mask) == 0)
-      return uint64_t(Piece);
-
-    uint64_t Result = 0;
-    unsigned NextBit = 0;
-    while (true) {
-      Result |= uint64_t(Piece & (Mask - 1)) << NextBit;
-
-      if ((Piece & Mask) == 0)
-        return Result;
-
-      NextBit += NumBits-1;
-      if (NextBit >= 64)
-        return createStringError(std::errc::illegal_byte_sequence,
-                                 "Unterminated VBR");
-
-      MaybeRead = Read(NumBits);
-      if (!MaybeRead)
-        return MaybeRead;
-      Piece = MaybeRead.get();
-    }
+    return readVBRImpl<uint64_t>(NumBits);
   }
 
   void SkipToFourByteBoundary() {
