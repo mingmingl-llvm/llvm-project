@@ -161,6 +161,69 @@ TEST(BitstreamReaderTest, shortRead) {
   }
 }
 
+TEST(BitstreamReaderTest, ReadVBRAndVBR64) {
+  // Test fast path (with trailing padding so BitNo < WordLoadEnd),
+  // fast-to-slow transition (64-bit VBR6 spans >64 bits), and near-EOF
+  // fallback (without padding) across non-zero bit offsets.
+  for (bool PadTail : {true, false}) {
+    for (unsigned BitOffset : {0u, 3u, 7u}) {
+      SmallVector<char, 64> Buf;
+      {
+        BitstreamWriter W(Buf);
+        if (BitOffset)
+          W.Emit(0, BitOffset);
+        W.EmitVBR(0u, 6);
+        W.EmitVBR(500000u, 6);
+        W.EmitVBR(UINT32_MAX, 6);
+        W.EmitVBR64(0ull, 6);
+        W.EmitVBR64(UINT64_MAX, 6); // 11 chunks (66 bits) -> spills past 1 word
+        if (PadTail) {
+          W.Emit(0, 32);
+          W.Emit(0, 32);
+        }
+        W.FlushToWord();
+      }
+      SimpleBitstreamCursor Cursor(StringRef(Buf.data(), Buf.size()));
+      if (BitOffset) {
+        Expected<SimpleBitstreamCursor::word_t> Pad = Cursor.Read(BitOffset);
+        ASSERT_TRUE((bool)Pad);
+      }
+      auto Check32 = [&](uint32_t ExpectedVal) {
+        Expected<uint32_t> Val = Cursor.ReadVBR(6);
+        ASSERT_TRUE((bool)Val);
+        EXPECT_EQ(ExpectedVal, *Val);
+      };
+      auto Check64 = [&](uint64_t ExpectedVal) {
+        Expected<uint64_t> Val = Cursor.ReadVBR64(6);
+        ASSERT_TRUE((bool)Val);
+        EXPECT_EQ(ExpectedVal, *Val);
+      };
+      Check32(0u);
+      Check32(500000u);
+      Check32(UINT32_MAX);
+      Check64(0ull);
+      Check64(UINT64_MAX);
+    }
+  }
+
+  // Unterminated VBR (all continuation bits set) in both fast and fallback
+  // paths must return an error for ReadVBR and ReadVBR64.
+  uint8_t AllOnes[24];
+  std::fill(std::begin(AllOnes), std::end(AllOnes), 0xFF);
+  for (size_t Len : {size_t(6), size_t(24)}) {
+    SimpleBitstreamCursor C32(ArrayRef<uint8_t>(AllOnes, Len));
+    Expected<uint32_t> R32 = C32.ReadVBR(6);
+    EXPECT_FALSE((bool)R32);
+    consumeError(R32.takeError());
+  }
+  for (size_t Len : {size_t(12), size_t(24)}) {
+    SimpleBitstreamCursor C64(ArrayRef<uint8_t>(AllOnes, Len));
+    Expected<uint64_t> R64 = C64.ReadVBR64(6);
+    EXPECT_FALSE((bool)R64);
+    consumeError(R64.takeError());
+  }
+}
+
 static_assert(std::is_trivially_copyable_v<BitCodeAbbrevOp>,
               "trivially copyable");
 
