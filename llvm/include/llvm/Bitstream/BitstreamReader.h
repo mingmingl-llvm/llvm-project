@@ -31,6 +31,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -180,30 +181,6 @@ public:
   /// or are near the end of the stream.
   LLVM_ABI Expected<word_t> readSlow(unsigned NumBits);
 
-  template <typename T> Expected<T> readVBRImpl(const unsigned NumBits) {
-    assert(NumBits <= 32 && NumBits >= 1 && "Invalid NumBits value");
-    constexpr unsigned ResultBits = sizeof(T) * 8;
-    const uint32_t Mask = 1UL << (NumBits - 1);
-
-    T Result = 0;
-    unsigned NextBit = 0;
-    while (true) {
-      Expected<word_t> MaybeRead = Read(NumBits);
-      if (!MaybeRead)
-        return MaybeRead.takeError();
-      uint32_t Piece = MaybeRead.get();
-      Result |= T(Piece & (Mask - 1)) << NextBit;
-
-      if ((Piece & Mask) == 0)
-        return Result;
-
-      NextBit += NumBits - 1;
-      if (NextBit >= ResultBits)
-        return createStringError(std::errc::illegal_byte_sequence,
-                                 "Unterminated VBR");
-    }
-  }
-
   Expected<uint32_t> ReadVBR(const unsigned NumBits) {
     return readVBRImpl<uint32_t>(NumBits);
   }
@@ -232,6 +209,33 @@ public:
     // Don't allow reserving more elements than the number of bits, assuming
     // at least one bit is needed to encode an element.
     return Size < BitcodeBytes.size() * 8;
+  }
+
+private:
+  template <typename T> Expected<T> readVBRImpl(const unsigned NumBits) {
+    static_assert(std::is_same_v<T, uint32_t> || std::is_same_v<T, uint64_t>,
+                  "Expected uint32_t or uint64_t");
+    assert(NumBits <= 32 && NumBits >= 1 && "Invalid NumBits value");
+    constexpr unsigned ResultBits = sizeof(T) * 8;
+    const uint32_t Mask = 1UL << (NumBits - 1);
+
+    T Result = 0;
+    unsigned NextBit = 0;
+    while (true) {
+      Expected<word_t> MaybeRead = Read(NumBits);
+      if (!MaybeRead)
+        return MaybeRead.takeError();
+      uint32_t Piece = MaybeRead.get();
+      Result |= T(Piece & (Mask - 1)) << NextBit;
+
+      if ((Piece & Mask) == 0)
+        return Result;
+
+      NextBit += NumBits - 1;
+      if (NextBit >= ResultBits)
+        return createStringError(std::errc::illegal_byte_sequence,
+                                 "Unterminated VBR");
+    }
   }
 };
 
