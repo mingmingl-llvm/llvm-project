@@ -223,6 +223,31 @@ private:
 
     T Result = 0;
     unsigned NextBit = 0;
+
+    // Fast path: decode as many chunks as the word loadable at the current
+    // byte holds, with a single load and no per-chunk bounds checks.
+    if (BitNo < WordLoadEnd) {
+      const unsigned Avail = BitsInWord - (BitNo % 8);
+      const word_t Word = loadWordAtBit();
+      unsigned Consumed = 0;
+      while (Consumed + NumBits <= Avail) {
+        uint32_t Piece = static_cast<uint32_t>(Word >> Consumed);
+        Consumed += NumBits;
+        Result |= T(Piece & (Mask - 1)) << NextBit;
+        if ((Piece & Mask) == 0) {
+          BitNo += Consumed;
+          return Result;
+        }
+        NextBit += NumBits - 1;
+        if (NextBit >= ResultBits) {
+          BitNo += Consumed;
+          return createStringError(std::errc::illegal_byte_sequence,
+                                   "Unterminated VBR");
+        }
+      }
+      BitNo += Consumed;
+    }
+
     while (true) {
       Expected<word_t> MaybeRead = Read(NumBits);
       if (!MaybeRead)
