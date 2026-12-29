@@ -177,8 +177,10 @@ TEST(BitstreamReaderTest, ReadVBRAndVBR64) {
         W.EmitVBR(UINT32_MAX, 6);
         W.EmitVBR64(0ull, 6);
         W.EmitVBR64(UINT64_MAX, 6); // 11 chunks (66 bits) -> spills past 1 word
-        if (PadTail)
-          W.Emit(0, 64);
+        if (PadTail) {
+          W.Emit(0, 32);
+          W.Emit(0, 32);
+        }
         W.FlushToWord();
       }
       SimpleBitstreamCursor Cursor(StringRef(Buf.data(), Buf.size()));
