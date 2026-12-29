@@ -212,6 +212,8 @@ public:
   }
 
 private:
+  /// Read a variable-bit-rate unsigned integer (uint32_t or uint64_t) encoded
+  /// in \p NumBits-bit chunks (low NumBits - 1 payload bits, MSB continuation).
   template <typename T> Expected<T> readVBRImpl(const unsigned NumBits) {
     static_assert(std::is_same_v<T, uint32_t> || std::is_same_v<T, uint64_t>,
                   "Expected uint32_t or uint64_t");
