@@ -1203,9 +1203,19 @@ class LLVM_ABI SampleProfileReaderExtBinaryBase
 private:
   std::error_code decompressSection(const uint8_t *SecStart,
                                     const uint64_t SecSize,
+                                    BumpPtrAllocator &Alloc,
                                     const uint8_t *&DecompressBuf,
                                     uint64_t &DecompressBufSize);
+  std::optional<std::error_code> tryReadFromCache();
+  void populateCache(
+      ArrayRef<std::pair<SecHdrTableEntry, ArrayRef<uint8_t>>> ReplaySections,
+      bool HasFlatSection, bool HasProfileSymbolList);
+  void bindCachedTables();
 
+  /// Separate allocator for SecProfileSymbolList so moving OwnedExtTables into
+  /// SharedCache does not pin symbol-list bytes in LLVMContext while keeping
+  /// ProfSymList valid for the lifetime of this reader.
+  BumpPtrAllocator SymbolListAllocator;
   /// Non-owning pointer to the LLVMContext-owned cache entry for this file.
   ExtBinaryProfileCacheEntry *SharedCache = nullptr;
 
