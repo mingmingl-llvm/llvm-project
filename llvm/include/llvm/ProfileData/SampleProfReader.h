@@ -332,6 +332,9 @@ public:
     return Remappings->lookup(FunctionName);
   }
 
+  /// Return the number of interned canonical AST nodes in the remapper.
+  size_t getNumNodes() const { return Remappings->getNumNodes(); }
+
   /// Return the equivalent name in the profile for \p FunctionName if
   /// it exists.
   LLVM_ABI std::optional<StringRef> lookUpNameInProfile(StringRef FunctionName);
@@ -760,6 +763,11 @@ public:
   /// Don't read profile without context if the flag is set.
   void setSkipFlatProf(bool Skip) { SkipFlatProf = Skip; }
 
+  /// Skip function declarations when collecting functions from the module for
+  /// on-demand ExtBinary profile loading (e.g. MIRProfileLoader, which only
+  /// queries profiles for defined MachineFunctions).
+  void setSkipDeclarations(bool Skip) { SkipDeclarations = Skip; }
+
   /// Return whether any name in the profile contains ".__uniq." suffix.
   virtual bool hasUniqSuffix() { return false; }
 
@@ -882,6 +890,9 @@ protected:
   /// If SkipFlatProf is true, skip functions marked with !Flat in text mode or
   /// sections with SecFlagFlat flag in ExtBinary mode.
   bool SkipFlatProf = false;
+
+  /// If true, collectFuncsFromModule() skips function declarations.
+  bool SkipDeclarations = false;
 };
 
 class LLVM_ABI SampleProfileReaderText : public SampleProfileReader {
@@ -1217,6 +1228,12 @@ protected:
 
   /// The set containing the functions to use when compiling a module.
   DenseSet<StringRef> FuncsToUse;
+
+  uint64_t CurrentFuncOffsetSecOffset = UINT64_MAX;
+  bool HasLastRemapperScan = false;
+  uint64_t LastScannedFuncOffsetSecOffset = UINT64_MAX;
+  const SampleProfileMap *LastScannedProfiles = nullptr;
+  size_t LastScannedRemapperNodes = 0;
 
 public:
   SampleProfileReaderExtBinaryBase(std::unique_ptr<MemoryBuffer> B,
