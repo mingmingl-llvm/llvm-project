@@ -1058,8 +1058,9 @@ std::error_code SampleProfileReaderExtBinaryBase::readOneSection(
     FunctionSamples::HasUniqSuffix =
         hasSecFlag(Entry, SecNameTableFlags::SecFlagUniqSuffix);
     bool IsEytzinger = hasSecFlag(Entry, SecNameTableFlags::SecFlagEytzinger);
+    bool IsSorted = hasSecFlag(Entry, SecNameTableFlags::SecFlagSorted);
     if (std::error_code EC =
-            readNameTableSec(UseMD5, FixedLengthMD5, IsEytzinger))
+            readNameTableSec(UseMD5, FixedLengthMD5, IsEytzinger, IsSorted))
       return EC;
     break;
   }
@@ -1527,7 +1528,7 @@ std::error_code SampleProfileReaderExtBinary::verifySPMagic(uint64_t Magic) {
   return sampleprof_error::bad_magic;
 }
 
-std::error_code SampleProfileReaderBinary::readNameTable() {
+std::error_code SampleProfileReaderBinary::readNameTable(bool IsSorted) {
   auto Size = readNumber<size_t>();
   if (std::error_code EC = Size.getError())
     return EC;
@@ -1568,16 +1569,16 @@ std::error_code SampleProfileReaderBinary::readNameTable() {
     NameTable =
         std::make_unique<MD5SampleProfileNameTable>(std::move(TableVec));
   else
-    NameTable =
-        std::make_unique<StringSampleProfileNameTable>(std::move(TableVec));
+    NameTable = std::make_unique<StringSampleProfileNameTable>(
+        std::move(TableVec), IsSorted);
   return sampleprof_error::success;
 }
 
 std::error_code SampleProfileReaderExtBinaryBase::readNameTableSec(
-    bool IsMD5, bool FixedLengthMD5, bool IsEytzinger) {
+    bool IsMD5, bool FixedLengthMD5, bool IsEytzinger, bool IsSorted) {
   if (IsEytzinger)
     return readNameTableSecEytzinger(IsMD5, FixedLengthMD5);
-  return readNameTableSecLegacy(IsMD5, FixedLengthMD5);
+  return readNameTableSecLegacy(IsMD5, FixedLengthMD5, IsSorted);
 }
 
 // Read the Eytzinger layout for SecNameTable from an ExtBinary MD5 profile.
@@ -1621,9 +1622,8 @@ std::error_code SampleProfileReaderExtBinaryBase::readNameTableSecEytzinger(
   return sampleprof_error::success;
 }
 
-std::error_code
-SampleProfileReaderExtBinaryBase::readNameTableSecLegacy(bool IsMD5,
-                                                         bool FixedLengthMD5) {
+std::error_code SampleProfileReaderExtBinaryBase::readNameTableSecLegacy(
+    bool IsMD5, bool FixedLengthMD5, bool IsSorted) {
   if (FixedLengthMD5) {
     if (!IsMD5)
       errs() << "If FixedLengthMD5 is true, UseMD5 has to be true";
@@ -1682,7 +1682,7 @@ SampleProfileReaderExtBinaryBase::readNameTableSecLegacy(bool IsMD5,
     return sampleprof_error::success;
   }
 
-  return SampleProfileReaderBinary::readNameTable();
+  return SampleProfileReaderBinary::readNameTable(IsSorted);
 }
 
 // Read in the CS name table section, which basically contains a list of context
@@ -1930,6 +1930,8 @@ static std::string getSecFlagsStr(const SecHdrTableEntry &Entry) {
       Flags.append("md5,");
     if (hasSecFlag(Entry, SecNameTableFlags::SecFlagUniqSuffix))
       Flags.append("uniq,");
+    if (hasSecFlag(Entry, SecNameTableFlags::SecFlagSorted))
+      Flags.append("sorted,");
     break;
   case SecProfSummary:
     if (hasSecFlag(Entry, SecProfSummaryFlags::SecFlagPartial))
