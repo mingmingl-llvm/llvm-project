@@ -17,6 +17,8 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/Statistic.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/MDBuilder.h"
@@ -870,6 +872,34 @@ public:
   }
 };
 
+static bool isPlainIdent(StringRef S) {
+  if (S.empty())
+    return false;
+  auto IsStart = [](unsigned char C) {
+    return (C >= 'A' && C <= 'Z') || (C >= 'a' && C <= 'z') || C == '_' ||
+           C == '$';
+  };
+  auto IsCont = [&](unsigned char C) {
+    return IsStart(C) || (C >= '0' && C <= '9');
+  };
+  if (!IsStart(static_cast<unsigned char>(S[0])))
+    return false;
+  for (size_t I = 1, E = S.size(); I < E; ++I)
+    if (!IsCont(static_cast<unsigned char>(S[I])))
+      return false;
+  return true;
+}
+
+/// Names that Itanium mangling may abbreviate with standard substitutions
+/// (St/Sa/Sb/Ss/Si/So/Sd) instead of spelling out `<len><name>`.
+static bool isReservedDemangledIdent(StringRef S) {
+  return StringSwitch<bool>(S)
+      .Cases({"std", "allocator", "basic_string", "string", "basic_istream",
+              "basic_ostream", "basic_iostream"},
+             true)
+      .Default(false);
+}
+
 } // namespace
 
 // Demangle \p FName and return the base function name (stripping namespaces,
@@ -924,12 +954,35 @@ void SampleProfileMatcher::matchFunctionsWithoutProfileByBasename() {
   if (OrphansByBaseName.empty())
     return;
 
+  // For small sets of plain-identifier orphan basenames, precompute their
+  // Itanium length-prefixed tokens (<len><name>) and skip partialDemangle()
+  // for any profile name that contains none of them.
+  constexpr size_t PlainTokenFilterLimit = 16;
+  SmallVector<std::string, PlainTokenFilterLimit> WantedTokens;
+  bool UsePlainTokenFilter = OrphansByBaseName.size() <= PlainTokenFilterLimit;
+  if (UsePlainTokenFilter) {
+    for (const auto &Entry : OrphansByBaseName) {
+      StringRef Base = Entry.getKey();
+      if (!isPlainIdent(Base) || isReservedDemangledIdent(Base)) {
+        UsePlainTokenFilter = false;
+        WantedTokens.clear();
+        break;
+      }
+      WantedTokens.push_back(utostr(Base.size()) + Base.str());
+    }
+  }
+
   // Scan the profile NameTable for candidates whose demangled basename matches
   // a unique orphan. Use a map to track exactly one candidate per basename.
   MapVector<std::string, FunctionId, StringMap<unsigned>> CandidateByBaseName;
   for (FunctionId ProfileFuncId : NameTable) {
     StringRef ProfName = ProfileFuncId.stringRef();
     if (ProfName.empty())
+      continue;
+
+    if (UsePlainTokenFilter && llvm::none_of(WantedTokens, [&](StringRef Tok) {
+          return ProfName.contains(Tok);
+        }))
       continue;
 
     StringRef ProfBaseName = Demangler.get(ProfName);
