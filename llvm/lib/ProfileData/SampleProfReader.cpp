@@ -1093,6 +1093,8 @@ std::error_code SampleProfileReaderExtBinaryBase::readOneSection(
               IsEytzinger) &&
              "func offset table should always be sorted or in Eytzinger BFS "
              "order in CS profile");
+      CurrentFuncOffsetSecOffset = Entry.Offset;
+      HasLastRemapperScan = false;
       if (std::error_code EC = readFuncOffsetTable(IsEytzinger, IsNested))
         return EC;
     }
@@ -1196,8 +1198,11 @@ bool SampleProfileReaderExtBinaryBase::collectFuncsFromModule() {
   if (!M)
     return false;
   FuncsToUse.clear();
-  for (auto &F : *M)
+  for (auto &F : *M) {
+    if (SkipDeclarations && F.isDeclaration())
+      continue;
     FuncsToUse.insert(FunctionSamples::getCanonicalFnName(F));
+  }
   return true;
 }
 
@@ -1346,12 +1351,30 @@ std::error_code SampleProfileReaderExtBinaryBase::readFuncProfiles(
     }
   } else if (Remapper) {
     assert(useFuncOffsetList());
-    for (auto NameOffset : FuncOffsetList) {
-      SampleContext FContext(NameOffset.first);
-      auto FuncName = FContext.getFunction();
-      StringRef FuncNameStr = FuncName.stringRef();
-      if (!FuncsToUse.count(FuncNameStr) && !Remapper->exist(FuncNameStr))
-        continue;
+    const bool SingleFunc = FuncsToUse.size() == 1;
+    const StringRef OnlyFunc = SingleFunc ? *FuncsToUse.begin() : StringRef();
+    size_t MinLen = SIZE_MAX, MaxLen = 0;
+    uint64_t LenMask = 0;
+    if (FuncsToUse.size() > 1) {
+      for (StringRef Name : FuncsToUse) {
+        size_t L = Name.size();
+        MinLen = std::min(MinLen, L);
+        MaxLen = std::max(MaxLen, L);
+        LenMask |= 1ULL << (L & 63);
+      }
+    }
+    auto InFuncs = [&](StringRef S) -> bool {
+      if (FuncsToUse.empty())
+        return false;
+      if (SingleFunc)
+        return S == OnlyFunc;
+      size_t L = S.size();
+      return L >= MinLen && L <= MaxLen && (LenMask & (1ULL << (L & 63))) &&
+             FuncsToUse.count(S);
+    };
+
+    auto MaybeLoad = [&](const std::pair<SampleContext, uint64_t> &NameOffset)
+        -> std::error_code {
       // This function may be called more than once on the same reader: once
       // for the module's functions and then incrementally (e.g. by
       // SampleProfileMatcher) for additional candidates. The remapper is
@@ -1359,11 +1382,43 @@ std::error_code SampleProfileReaderExtBinaryBase::readFuncProfiles(
       // Skip profiles that are already loaded; otherwise they would be read
       // again and merged into themselves.
       if (!AllowRereadLoadedProfile &&
-          Profiles.find(FContext) != Profiles.end())
-        continue;
+          Profiles.find(NameOffset.first) != Profiles.end())
+        return sampleprof_error::success;
       const uint8_t *FuncProfileAddr = Start + NameOffset.second;
-      if (std::error_code EC = readFuncProfile(FuncProfileAddr, Profiles))
-        return EC;
+      return readFuncProfile(FuncProfileAddr, Profiles);
+    };
+
+    const size_t CurRemapperNodes = Remapper->getNumNodes();
+    const bool SkipRemapperScan =
+        !AllowRereadLoadedProfile && HasLastRemapperScan &&
+        LastScannedFuncOffsetSecOffset == CurrentFuncOffsetSecOffset &&
+        LastScannedProfiles == &Profiles &&
+        CurRemapperNodes == LastScannedRemapperNodes;
+
+    if (SkipRemapperScan) {
+      // No new canonicalizer nodes were added since the previous scan (and no
+      // equivalences are added after reader creation), so Remapper->exist()
+      // cannot match any new entry. Still check exact FuncsToUse matches for
+      // names that could not be canonicalized.
+      if (!FuncsToUse.empty()) {
+        for (const auto &NameOffset : FuncOffsetList) {
+          if (InFuncs(NameOffset.first.getFunction().stringRef()))
+            if (std::error_code EC = MaybeLoad(NameOffset))
+              return EC;
+        }
+      }
+    } else {
+      for (const auto &NameOffset : FuncOffsetList) {
+        StringRef FuncNameStr = NameOffset.first.getFunction().stringRef();
+        if (!InFuncs(FuncNameStr) && !Remapper->exist(FuncNameStr))
+          continue;
+        if (std::error_code EC = MaybeLoad(NameOffset))
+          return EC;
+      }
+      HasLastRemapperScan = true;
+      LastScannedFuncOffsetSecOffset = CurrentFuncOffsetSecOffset;
+      LastScannedProfiles = &Profiles;
+      LastScannedRemapperNodes = CurRemapperNodes;
     }
   } else {
     assert(!useFuncOffsetList());
@@ -2359,11 +2414,15 @@ void SampleProfileReaderItaniumRemapper::applyRemapping(LLVMContext &Ctx) {
   // CSSPGO-TODO: Remapper is not yet supported.
   // We will need to remap the entire context string.
   assert(Remappings && "should be initialized while creating remapper");
+  DenseSet<StringRef> SeenNames;
+  DenseSet<FunctionId> NamesInSample;
   for (auto &Sample : Reader.getProfiles()) {
-    DenseSet<FunctionId> NamesInSample;
+    NamesInSample.clear();
     Sample.second.findAllNames(NamesInSample);
-    for (auto &Name : NamesInSample) {
+    for (const auto &Name : NamesInSample) {
       StringRef NameStr = Name.stringRef();
+      if (!SeenNames.insert(NameStr).second)
+        continue;
       if (auto Key = Remappings->insert(NameStr))
         NameMap.insert({Key, NameStr});
     }
@@ -2374,6 +2433,8 @@ void SampleProfileReaderItaniumRemapper::applyRemapping(LLVMContext &Ctx) {
 
 std::optional<StringRef>
 SampleProfileReaderItaniumRemapper::lookUpNameInProfile(StringRef Fname) {
+  if (NameMap.empty())
+    return std::nullopt;
   if (auto Key = Remappings->lookup(Fname)) {
     StringRef Result = NameMap.lookup(Key);
     if (!Result.empty())
