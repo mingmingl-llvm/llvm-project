@@ -15,11 +15,13 @@
 #include "IPOOptions.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/MDBuilder.h"
 #include "llvm/Transforms/Utils/LongestCommonSequence.h"
+#include <cstdlib>
 
 using namespace llvm;
 using namespace sampleprof;
@@ -799,6 +801,77 @@ void SampleProfileMatcher::findFunctionsWithoutProfile() {
   }
 }
 
+namespace {
+
+/// Reusable helper for extracting Itanium-demangled function basenames without
+/// per-call heap allocations. The returned StringRef is valid until the next
+/// call to get() or destruction.
+class DemangledBaseNameHelper {
+  ItaniumPartialDemangler Demangler;
+  SmallString<256> InBuf;
+  char *OutBuf = nullptr;
+  size_t OutCap = 0;
+
+public:
+  DemangledBaseNameHelper() = default;
+  DemangledBaseNameHelper(const DemangledBaseNameHelper &) = delete;
+  DemangledBaseNameHelper &operator=(const DemangledBaseNameHelper &) = delete;
+  ~DemangledBaseNameHelper() { std::free(OutBuf); }
+
+  /// Return false when ItaniumPartialDemangler::getFunctionBaseName is
+  /// guaranteed to return nullptr. FunctionEncoding is only produced for
+  /// "_Z"/"__Z" symbols that are not special names ("G"/"T"); "___Z"/"____Z"
+  /// produce SpecialName and "__alloc_token_" wraps in DotSuffix.
+  static bool mayBeMangledFunction(StringRef FName) {
+    if (FName.size() < 3 || FName[0] != '_')
+      return false;
+    size_t PrefixLen = 0;
+    if (FName[1] == 'Z')
+      PrefixLen = 2;
+    else if (FName[1] == '_' && FName[2] == 'Z' && FName.size() >= 4)
+      PrefixLen = 3;
+    else
+      return false;
+    char Next = FName[PrefixLen];
+    return Next != 'G' && Next != 'T';
+  }
+
+  StringRef get(StringRef FName, bool IsNullTerminated = false) {
+    if (!mayBeMangledFunction(FName))
+      return {};
+    const char *CStr = nullptr;
+    if (IsNullTerminated) {
+      CStr = FName.data();
+    } else {
+      InBuf.assign(FName);
+      CStr = InBuf.c_str();
+    }
+    if (Demangler.partialDemangle(CStr))
+      return {};
+    if (!OutBuf) {
+      OutCap = 256;
+      OutBuf = static_cast<char *>(std::malloc(OutCap));
+      if (!OutBuf)
+        OutCap = 0;
+    }
+    // getFunctionBaseName reads *N as the input capacity and overwrites *N with
+    // the output length (including the trailing NUL). It may realloc OutBuf,
+    // and returns nullptr without modifying OutBuf when !isFunction().
+    size_t N = OutCap;
+    char *P = Demangler.getFunctionBaseName(OutBuf, &N);
+    if (!P)
+      return {};
+    OutBuf = P;
+    if (N > OutCap)
+      OutCap = N;
+    while (N > 0 && (P[N - 1] == ' ' || P[N - 1] == '\0'))
+      --N;
+    return StringRef(P, N);
+  }
+};
+
+} // namespace
+
 // Demangle \p FName and return the base function name (stripping namespaces,
 // templates, and parameter types). Returns an empty string on failure.
 static std::string getDemangledBaseName(ItaniumPartialDemangler &Demangler,
@@ -830,7 +903,7 @@ void SampleProfileMatcher::matchFunctionsWithoutProfileByBasename() {
   if (NameTable.empty())
     return;
 
-  ItaniumPartialDemangler Demangler;
+  DemangledBaseNameHelper Demangler;
 
   // Build a map from demangled basename to orphan function. Only keep
   // basenames that map to exactly one orphan — ambiguous basenames like
@@ -838,7 +911,7 @@ void SampleProfileMatcher::matchFunctionsWithoutProfileByBasename() {
   StringMap<Function *> OrphansByBaseName;
   StringSet<> AmbiguousBaseNames;
   for (auto &[FuncId, Func] : FunctionsWithoutProfile) {
-    std::string BaseName = getDemangledBaseName(Demangler, Func->getName());
+    StringRef BaseName = Demangler.get(Func->getName());
     if (BaseName.empty() || AmbiguousBaseNames.count(BaseName))
       continue;
     auto [It, Inserted] = OrphansByBaseName.try_emplace(BaseName, Func);
@@ -859,7 +932,7 @@ void SampleProfileMatcher::matchFunctionsWithoutProfileByBasename() {
     if (ProfName.empty())
       continue;
 
-    std::string ProfBaseName = getDemangledBaseName(Demangler, ProfName);
+    StringRef ProfBaseName = Demangler.get(ProfName);
     if (ProfBaseName.empty())
       continue;
 
@@ -867,7 +940,7 @@ void SampleProfileMatcher::matchFunctionsWithoutProfileByBasename() {
       if (AmbiguousBaseNames.count(ProfBaseName))
         continue;
 
-      if (!CandidateByBaseName.try_emplace(ProfBaseName, ProfileFuncId)
+      if (!CandidateByBaseName.try_emplace(ProfBaseName.str(), ProfileFuncId)
                .second) {
         // More than one profile entry shares this basename — mark ambiguous.
         AmbiguousBaseNames.insert(ProfBaseName);
