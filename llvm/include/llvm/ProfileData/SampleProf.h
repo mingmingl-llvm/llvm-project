@@ -241,7 +241,9 @@ enum class SecNameTableFlags : uint32_t {
   // the suffix when doing profile matching when seeing the flag.
   SecFlagUniqSuffix = (1 << 2),
   // Name table is stored in 3-span Eytzinger layout (Nested, Flat, Inlinees).
-  SecFlagEytzinger = (1 << 3)
+  SecFlagEytzinger = (1 << 3),
+  // String name table entries are sorted in lexicographical order.
+  SecFlagSorted = (1 << 4)
 };
 
 enum class EytzingerSpan : size_t { Nested, Flat, Inlinee, NumSpans };

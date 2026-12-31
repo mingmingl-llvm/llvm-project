@@ -491,13 +491,16 @@ public:
 
 class StringSampleProfileNameTable final : public SampleProfileNameTable {
   std::vector<FunctionId> Vec;
+  const bool IsSorted = false;
   mutable std::optional<DenseSet<StringRef>> NameSet;
 
 public:
-  explicit StringSampleProfileNameTable(std::vector<FunctionId> &&Vec)
-      : Vec(std::move(Vec)) {}
-  explicit StringSampleProfileNameTable(const std::vector<FunctionId> &Vec)
-      : Vec(Vec) {}
+  explicit StringSampleProfileNameTable(std::vector<FunctionId> &&Vec,
+                                        bool IsSorted = false)
+      : Vec(std::move(Vec)), IsSorted(IsSorted) {}
+  explicit StringSampleProfileNameTable(const std::vector<FunctionId> &Vec,
+                                        bool IsSorted = false)
+      : Vec(Vec), IsSorted(IsSorted) {}
 
   size_t size() const override { return Vec.size(); }
 
@@ -507,6 +510,12 @@ public:
   }
 
   bool contains(StringRef Key) const override {
+    if (IsSorted) {
+      auto It = llvm::lower_bound(Vec, Key, [](FunctionId A, StringRef B) {
+        return A.stringRef() < B;
+      });
+      return It != Vec.end() && It->stringRef() == Key;
+    }
     return getOrCreateSet(NameSet, Vec, GetFunctionIdString).contains(Key);
   }
 };
@@ -985,7 +994,7 @@ protected:
   std::error_code readSummary();
 
   /// Read the whole name table.
-  std::error_code readNameTable();
+  std::error_code readNameTable(bool IsSorted = false);
 
   /// Read a string indirectly via the name table. Optionally return the index.
   ErrorOr<FunctionId> readStringFromTable(size_t *RetIdx = nullptr);
@@ -1184,9 +1193,11 @@ protected:
   std::error_code readFuncProfiles(const DenseSet<StringRef> &FuncsToUse,
                                    SampleProfileMap &Profiles);
   std::error_code readNameTableSec(bool IsMD5, bool FixedLengthMD5,
-                                   bool IsEytzinger = false);
+                                   bool IsEytzinger = false,
+                                   bool IsSorted = false);
   std::error_code readNameTableSecEytzinger(bool IsMD5, bool FixedLengthMD5);
-  std::error_code readNameTableSecLegacy(bool IsMD5, bool FixedLengthMD5);
+  std::error_code readNameTableSecLegacy(bool IsMD5, bool FixedLengthMD5,
+                                         bool IsSorted = false);
   std::error_code readCSNameTableSec();
   std::error_code readProfileSymbolList(bool IsMD5);
   std::error_code readStringBasedProfileSymbolList();

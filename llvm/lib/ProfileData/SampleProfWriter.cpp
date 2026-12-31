@@ -500,6 +500,9 @@ std::error_code SampleProfileWriterExtBinaryBase::writeNameTableSection(
   // seeing the flag in the profile.
   // Original names are unavailable if using MD5, so this option has no use.
   if (!UseMD5) {
+    // writeNameTable() writes entries via stabilizeTable(), which sorts them
+    // lexicographically.
+    addSectionFlag(SecNameTable, SecNameTableFlags::SecFlagSorted);
     for (const auto &I : NameTable) {
       if (I.first.stringRef().contains(FunctionSamples::UniqSuffix)) {
         addSectionFlag(SecNameTable, SecNameTableFlags::SecFlagUniqSuffix);
