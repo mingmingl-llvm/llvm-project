@@ -1550,6 +1550,7 @@ std::error_code SampleProfileReaderBinary::readNameTable() {
       // to be calculated as no known string has a MD5 value of 0.
       MD5SampleContextTable.resize(*Size);
   }
+  const uint8_t *StringsStart = Data;
   for (size_t I = 0; I < *Size; ++I) {
     auto Name(readString());
     if (std::error_code EC = Name.getError())
@@ -1568,8 +1569,10 @@ std::error_code SampleProfileReaderBinary::readNameTable() {
     NameTable =
         std::make_unique<MD5SampleProfileNameTable>(std::move(TableVec));
   else
-    NameTable =
-        std::make_unique<StringSampleProfileNameTable>(std::move(TableVec));
+    NameTable = std::make_unique<StringSampleProfileNameTable>(
+        std::move(TableVec),
+        StringRef(reinterpret_cast<const char *>(StringsStart),
+                  static_cast<size_t>(Data - StringsStart)));
   return sampleprof_error::success;
 }
 

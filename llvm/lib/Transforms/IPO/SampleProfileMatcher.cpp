@@ -974,6 +974,7 @@ void SampleProfileMatcher::matchFunctionsWithoutProfileByBasename() {
 
   // Scan the profile NameTable for candidates whose demangled basename matches
   // a unique orphan. Use a map to track exactly one candidate per basename.
+  const bool NamesNullTerminated = !Reader.getNameTableBuffer().empty();
   MapVector<std::string, FunctionId, StringMap<unsigned>> CandidateByBaseName;
   for (FunctionId ProfileFuncId : NameTable) {
     StringRef ProfName = ProfileFuncId.stringRef();
@@ -985,7 +986,7 @@ void SampleProfileMatcher::matchFunctionsWithoutProfileByBasename() {
         }))
       continue;
 
-    StringRef ProfBaseName = Demangler.get(ProfName);
+    StringRef ProfBaseName = Demangler.get(ProfName, NamesNullTerminated);
     if (ProfBaseName.empty())
       continue;
 
