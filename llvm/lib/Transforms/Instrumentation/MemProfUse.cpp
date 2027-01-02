@@ -248,13 +248,12 @@ public:
     for (const GlobalVariable &GVar : M.globals()) {
       StringRef Name = GVar.getName();
       if (Name.starts_with(".str")) {
-        if (!AnnotateStringLiterals)
-          continue;
-        if (std::optional<uint64_t> Hash = getStringContentHash(GVar))
-          StrHashes.insert(*Hash);
-        continue;
+        if (AnnotateStringLiterals)
+          if (std::optional<uint64_t> Hash = getStringContentHash(GVar))
+            StrHashes.insert(*Hash);
+      } else {
+        Names.insert(Name);
       }
-      Names.insert(Name);
     }
   }
 
