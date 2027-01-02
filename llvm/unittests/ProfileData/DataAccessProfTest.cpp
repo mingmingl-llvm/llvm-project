@@ -169,6 +169,46 @@ TEST(MemProf, DataAccessProfile) {
                             AllOf(Field(&SourceLocationRef::FileName, "file2"),
                                   Field(&SourceLocationRef::Line, 2)))))));
   }
+
+  // Tests filtered de-serialization: known-cold entries rejected by the filter
+  // are dropped, while everything else (in particular the sampled symbol table
+  // the records index into) is unchanged.
+  {
+    std::string serializedData;
+    llvm::raw_string_ostream OS(serializedData);
+    EXPECT_FALSE(Data.serialize(OS));
+
+    auto Filter = [](SymbolHandleRef Sym) {
+      return Sym == SymbolHandleRef("sym1") ||
+             Sym == SymbolHandleRef(uint64_t(678));
+    };
+    DataAccessProfData filteredData;
+    const unsigned char *p =
+        reinterpret_cast<const unsigned char *>(serializedData.data());
+    EXPECT_FALSE(filteredData.deserialize(p, Filter));
+    EXPECT_TRUE(filteredData.isFiltered());
+
+    EXPECT_THAT(
+        filteredData.getStrings(),
+        ElementsAre("foo", "sym2", "bar.__uniq.321", "file2", "sym1", "file1"));
+    EXPECT_THAT(filteredData.getKnownColdSymbols(), ElementsAre("sym1"));
+    EXPECT_THAT(filteredData.getKnownColdHashes(), ElementsAre(678));
+
+    EXPECT_TRUE(filteredData.isKnownColdSymbol("sym1"));
+    EXPECT_TRUE(filteredData.isKnownColdSymbol((uint64_t)678));
+    EXPECT_FALSE(filteredData.isKnownColdSymbol("sym2"));
+    EXPECT_FALSE(filteredData.isKnownColdSymbol((uint64_t)789));
+
+    EXPECT_THAT(
+        llvm::to_vector(llvm::make_second_range(filteredData.getRecords())),
+        ElementsAre(Field(&DataAccessProfRecordRef::AccessCount, 100),
+                    Field(&DataAccessProfRecordRef::AccessCount, 123),
+                    Field(&DataAccessProfRecordRef::AccessCount, 1000)));
+    EXPECT_THAT(filteredData.getProfileRecord("bar.__uniq.321"),
+                ValueIs(Field(&DataAccessProfRecord::AccessCount, 123)));
+    EXPECT_THAT(filteredData.getProfileRecord((uint64_t)135246),
+                ValueIs(Field(&DataAccessProfRecord::AccessCount, 1000)));
+  }
 }
 } // namespace
 } // namespace memprof

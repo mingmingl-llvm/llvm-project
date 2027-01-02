@@ -710,13 +710,15 @@ private:
 
   Error deserializeRadixTreeBased(const unsigned char *Start,
                                   const unsigned char *Ptr,
-                                  memprof::IndexedVersion Version);
+                                  memprof::IndexedVersion Version,
+                                  memprof::DataAccessProfFilter Filter);
 
 public:
   IndexedMemProfReader() = default;
 
   LLVM_ABI Error deserialize(const unsigned char *Start,
-                             uint64_t MemProfOffset);
+                             uint64_t MemProfOffset,
+                             memprof::DataAccessProfFilter Filter = nullptr);
 
   LLVM_ABI Expected<memprof::MemProfRecord>
   getMemProfRecord(const uint64_t FuncNameHash) const;
@@ -767,6 +769,8 @@ private:
   const unsigned char *readSummary(IndexedInstrProf::ProfVersion Version,
                                    const unsigned char *Cur, bool UseCS);
 
+  Error readHeader(memprof::DataAccessProfFilter DataAccessProfFilter);
+
 public:
   IndexedInstrProfReader(
       std::unique_ptr<MemoryBuffer> DataBuffer,
@@ -813,7 +817,7 @@ public:
   static bool hasFormat(const MemoryBuffer &DataBuffer);
 
   /// Read the file header.
-  Error readHeader() override;
+  Error readHeader() override { return readHeader(nullptr); }
   /// Read a single record.
   Error readNextRecord(NamedInstrProfRecord &Record) override;
 
@@ -867,14 +871,20 @@ public:
     }
   }
 
-  /// Factory method to create an indexed reader.
+  /// Factory method to create an indexed reader. If \p DataAccessProfFilter
+  /// is provided, memprof reader will only keep track of cold records that
+  /// pass the filter.
   static Expected<std::unique_ptr<IndexedInstrProfReader>>
   create(const Twine &Path, vfs::FileSystem &FS,
-         const Twine &RemappingPath = "");
+         const Twine &RemappingPath = "",
+         memprof::DataAccessProfFilter DataAccessProfFilter = nullptr);
 
+  /// Similar to the above factory method, but takes a memory buffer instead of
+  /// a file path.
   static Expected<std::unique_ptr<IndexedInstrProfReader>>
   create(std::unique_ptr<MemoryBuffer> Buffer,
-         std::unique_ptr<MemoryBuffer> RemappingBuffer = nullptr);
+         std::unique_ptr<MemoryBuffer> RemappingBuffer = nullptr,
+         memprof::DataAccessProfFilter DataAccessProfFilter = nullptr);
 
   // Used for testing purpose only.
   void setValueProfDataEndianness(llvm::endianness Endianness) {

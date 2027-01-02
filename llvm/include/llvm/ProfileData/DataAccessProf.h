@@ -21,6 +21,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseMapInfoVariant.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -144,6 +145,11 @@ struct YamlDataAccessProfData {
   }
 };
 
+/// Returns true if the module contains the symbol or the hash of the string
+/// literal. This filter allows the compiler to skip records that are not
+/// relevant for the current module to speed up the compilation process.
+using DataAccessProfFilter = function_ref<bool(SymbolHandleRef)>;
+
 /// Encapsulates the data access profile data and the methods to operate on
 /// it. This class provides profile look-up, serialization and
 /// deserialization.
@@ -158,8 +164,11 @@ public:
   /// - Records.
   LLVM_ABI Error serialize(raw_ostream &OS) const;
 
-  /// Deserialize this class from the given buffer.
-  LLVM_ABI Error deserialize(const unsigned char *&Ptr);
+  /// Deserialize this class from the given buffer. If \p Filter is provided,
+  /// the cold symbols and string hashes are limited to those that pass the
+  /// filter.
+  LLVM_ABI Error deserialize(const unsigned char *&Ptr,
+                             DataAccessProfFilter Filter = nullptr);
 
   /// Convert to a sorted YAML representation.
   LLVM_ABI YamlDataAccessProfData toYaml() const;
@@ -214,6 +223,9 @@ public:
   ArrayRef<uint64_t> getKnownColdHashes() const {
     return KnownColdHashes.getArrayRef();
   }
+  /// True if this object was deserialized with a filter and therefore only
+  /// supports lookups.
+  bool isFiltered() const { return Filtered; }
   [[nodiscard]] bool empty() const {
     return Records.empty() && KnownColdSymbols.empty() &&
            KnownColdHashes.empty();
@@ -227,7 +239,8 @@ private:
   /// start of the next payload.
   Error deserializeSymbolsAndFilenames(const unsigned char *&Ptr,
                                        const uint64_t NumSampledSymbols,
-                                       const uint64_t NumColdKnownSymbols);
+                                       const uint64_t NumColdKnownSymbols,
+                                       DataAccessProfFilter Filter);
 
   /// Decode the records and increment \p Ptr to the start of the next
   /// payload.
@@ -260,6 +273,11 @@ private:
   // profiles stay deterministic.
   llvm::SetVector<uint64_t> KnownColdHashes;
   llvm::SetVector<StringRef> KnownColdSymbols;
+
+  // True if the profile data was deserialized with a filter.
+  // In this case, the profile data supports lookups (in compiler) but not
+  // serialization or merging (e.g., in llvm-profdata).
+  bool Filtered = false;
 };
 
 } // namespace memprof

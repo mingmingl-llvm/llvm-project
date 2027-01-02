@@ -254,7 +254,8 @@ Error writeMemProf(
 
 Error IndexedMemProfReader::deserializeRadixTreeBased(
     const unsigned char *Start, const unsigned char *Ptr,
-    memprof::IndexedVersion Version) {
+    memprof::IndexedVersion Version,
+    memprof::DataAccessProfFilter DataAccessProfFilter) {
   assert((Version == memprof::Version3 || Version == memprof::Version4) &&
          "Unsupported version for radix tree format");
   // The offset in the stream right before invoking
@@ -277,7 +278,8 @@ Error IndexedMemProfReader::deserializeRadixTreeBased(
     if (DataAccessProfOffset > RecordTableOffset) {
       DataAccessProfileData = std::make_unique<memprof::DataAccessProfData>();
       const unsigned char *DAPPtr = Start + DataAccessProfOffset;
-      if (Error E = DataAccessProfileData->deserialize(DAPPtr))
+      if (Error E =
+              DataAccessProfileData->deserialize(DAPPtr, DataAccessProfFilter))
         return E;
       MemProfSum->buildDataAccessSummary(*DataAccessProfileData);
     }
@@ -311,7 +313,8 @@ Error IndexedMemProfReader::deserializeRadixTreeBased(
 }
 
 Error IndexedMemProfReader::deserialize(const unsigned char *Start,
-                                        uint64_t MemProfOffset) {
+                                        uint64_t MemProfOffset,
+                                        memprof::DataAccessProfFilter Filter) {
   const unsigned char *Ptr = Start + MemProfOffset;
 
   // Read the MemProf version number.
@@ -336,7 +339,7 @@ Error IndexedMemProfReader::deserialize(const unsigned char *Start,
   case memprof::Version3:
   case memprof::Version4:
     // V3 and V4 share the same high-level structure (radix tree, linear IDs).
-    if (Error E = deserializeRadixTreeBased(Start, Ptr, Version))
+    if (Error E = deserializeRadixTreeBased(Start, Ptr, Version, Filter))
       return E;
     break;
   }
