@@ -710,13 +710,14 @@ private:
 
   Error deserializeRadixTreeBased(const unsigned char *Start,
                                   const unsigned char *Ptr,
-                                  memprof::IndexedVersion Version);
+                                  memprof::IndexedVersion Version,
+                                  bool ReadDataAccessProfile);
 
 public:
   IndexedMemProfReader() = default;
 
-  LLVM_ABI Error deserialize(const unsigned char *Start,
-                             uint64_t MemProfOffset);
+  LLVM_ABI Error deserialize(const unsigned char *Start, uint64_t MemProfOffset,
+                             bool ReadDataAccessProfile = true);
 
   LLVM_ABI Expected<memprof::MemProfRecord>
   getMemProfRecord(const uint64_t FuncNameHash) const;
@@ -767,6 +768,8 @@ private:
   const unsigned char *readSummary(IndexedInstrProf::ProfVersion Version,
                                    const unsigned char *Cur, bool UseCS);
 
+  Error readHeader(bool ReadDataAccessProfile);
+
 public:
   IndexedInstrProfReader(
       std::unique_ptr<MemoryBuffer> DataBuffer,
@@ -813,7 +816,9 @@ public:
   static bool hasFormat(const MemoryBuffer &DataBuffer);
 
   /// Read the file header.
-  Error readHeader() override;
+  Error readHeader() override {
+    return readHeader(/*ReadDataAccessProfile=*/true);
+  }
   /// Read a single record.
   Error readNextRecord(NamedInstrProfRecord &Record) override;
 
@@ -867,14 +872,16 @@ public:
     }
   }
 
-  /// Factory method to create an indexed reader.
+  /// Factory method to create an indexed reader. If \p ReadDataAccessProfile is
+  /// false, skip deserializing the data access profile payload in MemProf.
   static Expected<std::unique_ptr<IndexedInstrProfReader>>
   create(const Twine &Path, vfs::FileSystem &FS,
-         const Twine &RemappingPath = "");
+         const Twine &RemappingPath = "", bool ReadDataAccessProfile = true);
 
   static Expected<std::unique_ptr<IndexedInstrProfReader>>
   create(std::unique_ptr<MemoryBuffer> Buffer,
-         std::unique_ptr<MemoryBuffer> RemappingBuffer = nullptr);
+         std::unique_ptr<MemoryBuffer> RemappingBuffer = nullptr,
+         bool ReadDataAccessProfile = true);
 
   // Used for testing purpose only.
   void setValueProfDataEndianness(llvm::endianness Endianness) {
