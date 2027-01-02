@@ -165,7 +165,7 @@ public:
   LLVM_ABI Error serialize(raw_ostream &OS) const;
 
   /// Deserialize this class from the given buffer. If \p Filter is provided,
-  /// known cold symbols and string hashes are limited to those that pass the
+  /// the cold symbols and string hashes are limited to those that pass the
   /// filter.
   LLVM_ABI Error deserialize(const unsigned char *&Ptr,
                              DataAccessProfFilter Filter = nullptr);
@@ -274,6 +274,9 @@ private:
   llvm::SetVector<uint64_t> KnownColdHashes;
   llvm::SetVector<StringRef> KnownColdSymbols;
 
+  // True if the profile data was deserialized with a filter.
+  // In this case, the profile data supports lookups (in compiler) but not
+  // serialization or merging (e.g., in llvm-profdata).
   bool Filtered = false;
 };
 

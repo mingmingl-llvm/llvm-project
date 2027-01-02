@@ -231,14 +231,10 @@ getStringContentHash(const GlobalVariable &GVar) {
 }
 
 namespace {
-// The set of data access profile keys that annotateGlobalVariables can query
-// for a module: the (uncanonicalized) names of its non-string globals and the
-// content hashes of its string literals. It is built before the profile is
-// read and handed to the reader as a memprof::DataAccessProfFilter so that the
-// hundreds of thousands of known-cold entries of the profiled binary that this
-// module can never ask about are not materialized. Membership is a strict
-// superset of what annotateGlobalVariables actually queries, so filtered
-// lookups return exactly the same answers as unfiltered ones.
+// A functor object to filter out the global variables that are not in the
+// associated module. For cold symbols, we use raw names in both deserialization
+// and querying since it's costly to canonicalize hundreds of thousands of cold
+// variable names in the profile.
 class DataAccessProfQueryKeys {
 public:
   DataAccessProfQueryKeys(Module &M, bool AnnotateStaticData)
@@ -271,10 +267,12 @@ public:
 private:
   static constexpr unsigned NumShapeBuckets = 1u << 16;
   static unsigned shapeOf(StringRef S) {
-    unsigned Len = S.size();
-    unsigned Last = Len ? static_cast<unsigned char>(S.back()) : 0;
-    unsigned Prev = Len > 1 ? static_cast<unsigned char>(S[Len - 2]) : 0;
-    return (Len * 7919u + Last * 131u + Prev) & (NumShapeBuckets - 1);
+    uint32_t Len = S.size();
+    uint32_t Last = Len ? static_cast<unsigned char>(S.back()) : 0;
+    uint32_t Prev = Len > 1 ? static_cast<unsigned char>(S[Len - 2]) : 0;
+    uint32_t Packed = (Len << 16) | (Last << 8) | Prev;
+    // Knuth 32-bit multiplicative hash; top 16 bits index into NumShapeBuckets.
+    return (Packed * 2654435761u) >> 16;
   }
 
   DenseSet<StringRef> Names;

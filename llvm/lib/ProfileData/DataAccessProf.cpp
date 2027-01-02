@@ -175,6 +175,9 @@ Error DataAccessProfData::deserialize(const unsigned char *&Ptr,
 
   uint64_t Num =
       support::endian::readNext<uint64_t, llvm::endianness::little>(Ptr);
+  // Reseve space only when no filter is provided. Since the number of
+  // per-module is significantly less than that of the whole program, we don't
+  // want to waste memory on the filtered profile.
   if (!Filter)
     KnownColdHashes.reserve(KnownColdHashes.size() + Num);
   for (uint64_t I = 0; I < Num; ++I) {
@@ -226,7 +229,7 @@ DataAccessProfData::getEncodedIndex(const SymbolHandleRef SymbolID) const {
 }
 
 Error DataAccessProfData::serialize(raw_ostream &OS) const {
-  assert(!isFiltered() && "Cannot serialize a filtered profile");
+  assert(!isFiltered() && "Serialize a filtered profile is not supported");
   if (Error E = serializeSymbolsAndFilenames(OS))
     return E;
   support::endian::Writer LE(OS, llvm::endianness::little);
@@ -248,7 +251,8 @@ Error DataAccessProfData::serialize(raw_ostream &OS) const {
 }
 
 YamlDataAccessProfData DataAccessProfData::toYaml() const {
-  assert(!isFiltered() && "Cannot convert a filtered profile to YAML");
+  assert(!isFiltered() &&
+         "Convert a filtered profile to YAML is not supported");
   YamlDataAccessProfData YamlData;
   YamlData.Records.reserve(Records.size());
   YamlData.KnownColdSymbols.reserve(KnownColdSymbols.size());
@@ -306,18 +310,22 @@ Error DataAccessProfData::deserializeSymbolsAndFilenames(
   // reserved capacity.
   Strings.reserve(Strings.size() + NumSampledSymbols);
   if (!Filter) {
+    // Reseve space only when no filter is provided. Since the number of
+    // per-module is significantly less than that of the whole program, we don't
+    // want to waste memory on the filtered profile.
     StrToIndexMap.reserve(StrToIndexMap.size() + NumSampledSymbols);
     KnownColdSymbols.reserve(KnownColdSymbols.size() + NumColdKnownSymbols);
   }
 
   // The first NumSampledSymbols strings are symbols with samples, and next
-  // NumColdKnownSymbols strings are known cold symbols. Sampled symbols are
-  // always kept because records refer to them by index; known-cold symbols
-  // are subject to the filter.
+  // NumColdKnownSymbols strings are known cold symbols.
   uint64_t StringCnt = 0;
   std::function<Error(StringRef)> addName = [&](StringRef Name) {
     if (StringCnt < NumSampledSymbols) {
       ++StringCnt;
+      // Track the sampled symbols without applying filters.
+      // Note on the query path, we use canonicalized names for sampled variable
+      // matching so a hot variable is most likely to be classified as hot.
       if (Filter || StrToIndexMap.try_emplace(Name, Strings.size()).second)
         Strings.push_back(Name);
       return Error::success();

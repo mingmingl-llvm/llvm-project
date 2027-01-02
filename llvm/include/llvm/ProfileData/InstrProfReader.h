@@ -872,14 +872,15 @@ public:
   }
 
   /// Factory method to create an indexed reader. If \p DataAccessProfFilter
-  /// is provided, only the known-cold data access profile entries it accepts
-  /// are materialized (see memprof::DataAccessProfFilter); the filter is only
-  /// used while the reader is being created.
+  /// is provided, memprof reader will only keep track of cold records that
+  /// pass the filter.
   static Expected<std::unique_ptr<IndexedInstrProfReader>>
   create(const Twine &Path, vfs::FileSystem &FS,
          const Twine &RemappingPath = "",
          memprof::DataAccessProfFilter DataAccessProfFilter = nullptr);
 
+  /// Similar to the above factory method, but takes a memory buffer instead of
+  /// a file path.
   static Expected<std::unique_ptr<IndexedInstrProfReader>>
   create(std::unique_ptr<MemoryBuffer> Buffer,
          std::unique_ptr<MemoryBuffer> RemappingBuffer = nullptr,
