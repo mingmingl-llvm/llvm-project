@@ -169,13 +169,8 @@ Error DataAccessProfData::deserialize(const unsigned char *&Ptr,
       support::endian::readNext<uint64_t, llvm::endianness::little>(Ptr);
   uint64_t NumColdKnownSymbols =
       support::endian::readNext<uint64_t, llvm::endianness::little>(Ptr);
-  // With a filter the sampled symbol / file name table is only needed to
-  // resolve the indices in the record payload, so keep it as a plain array
-  // instead of populating StrToIndexMap.
-  SmallVector<StringRef> SampledStrings;
-  if (Error E = deserializeSymbolsAndFilenames(
-          Ptr, NumSampledSymbols, NumColdKnownSymbols, Filter,
-          Filter ? &SampledStrings : nullptr))
+  if (Error E = deserializeSymbolsAndFilenames(Ptr, NumSampledSymbols,
+                                               NumColdKnownSymbols, Filter))
     return E;
 
   uint64_t Num =
@@ -189,7 +184,7 @@ Error DataAccessProfData::deserialize(const unsigned char *&Ptr,
       KnownColdHashes.insert(Hash);
   }
 
-  return deserializeRecords(Ptr, Filter ? SampledStrings : Strings);
+  return deserializeRecords(Ptr);
 }
 
 Error DataAccessProfData::serializeSymbolsAndFilenames(raw_ostream &OS) const {
@@ -302,20 +297,16 @@ DataAccessProfData::fromYaml(const YamlDataAccessProfData &YamlData) {
 
 Error DataAccessProfData::deserializeSymbolsAndFilenames(
     const unsigned char *&Ptr, const uint64_t NumSampledSymbols,
-    const uint64_t NumColdKnownSymbols, DataAccessProfFilter Filter,
-    SmallVectorImpl<StringRef> *SampledStrings) {
+    const uint64_t NumColdKnownSymbols, DataAccessProfFilter Filter) {
   uint64_t Len =
       support::endian::readNext<uint64_t, llvm::endianness::little>(Ptr);
 
   // Size the tables up front. Note `Strings` and `KnownColdSymbols` are
   // insertion-ordered, so their iteration order does not depend on the
   // reserved capacity.
-  assert(static_cast<bool>(Filter) == (SampledStrings != nullptr));
-  if (Filter) {
-    SampledStrings->reserve(NumSampledSymbols);
-  } else {
+  Strings.reserve(Strings.size() + NumSampledSymbols);
+  if (!Filter) {
     StrToIndexMap.reserve(StrToIndexMap.size() + NumSampledSymbols);
-    Strings.reserve(Strings.size() + NumSampledSymbols);
     KnownColdSymbols.reserve(KnownColdSymbols.size() + NumColdKnownSymbols);
   }
 
@@ -327,9 +318,7 @@ Error DataAccessProfData::deserializeSymbolsAndFilenames(
   std::function<Error(StringRef)> addName = [&](StringRef Name) {
     if (StringCnt < NumSampledSymbols) {
       ++StringCnt;
-      if (Filter)
-        SampledStrings->push_back(Name);
-      else if (StrToIndexMap.try_emplace(Name, Strings.size()).second)
+      if (Filter || StrToIndexMap.try_emplace(Name, Strings.size()).second)
         Strings.push_back(Name);
       return Error::success();
     }
@@ -345,8 +334,7 @@ Error DataAccessProfData::deserializeSymbolsAndFilenames(
   return Error::success();
 }
 
-Error DataAccessProfData::deserializeRecords(
-    const unsigned char *&Ptr, ArrayRef<StringRef> SampledStrings) {
+Error DataAccessProfData::deserializeRecords(const unsigned char *&Ptr) {
   uint64_t NumRecords =
       support::endian::readNext<uint64_t, llvm::endianness::little>(Ptr);
   Records.reserve(Records.size() + NumRecords);
@@ -361,13 +349,30 @@ Error DataAccessProfData::deserializeRecords(
     uint64_t AccessCount =
         support::endian::readNext<uint64_t, llvm::endianness::little>(Ptr);
 
-    SymbolHandleRef SymbolID;
-    if (IsStringLiteral)
-      SymbolID = ID;
-    else
-      SymbolID = SampledStrings[ID];
-    if (Error E = setDataAccessProfile(SymbolID, AccessCount))
-      return E;
+    if (Filtered) {
+      // On the filtered path, `Strings[ID]` is already owned by `Allocator`
+      // and `StrToIndexMap` is unused, so insert directly into `Records`.
+      SymbolHandleRef Key;
+      if (IsStringLiteral) {
+        Key = ID;
+      } else {
+        auto CanonicalName = getCanonicalName(Strings[ID]);
+        if (!CanonicalName)
+          return CanonicalName.takeError();
+        Key = *CanonicalName;
+      }
+      if (!Records.try_emplace(Key, ID, AccessCount, IsStringLiteral).second)
+        return make_error<StringError>(
+            "Duplicate symbol or string literal added. "
+            "User of DataAccessProfData should "
+            "aggregate count for the same symbol. ",
+            llvm::errc::invalid_argument);
+    } else {
+      SymbolHandleRef SymbolID =
+          IsStringLiteral ? SymbolHandleRef(ID) : SymbolHandleRef(Strings[ID]);
+      if (Error E = setDataAccessProfile(SymbolID, AccessCount))
+        return E;
+    }
 
     auto &Record = Records.back().second;
 
@@ -380,7 +385,7 @@ Error DataAccessProfData::deserializeRecords(
           support::endian::readNext<uint64_t, llvm::endianness::little>(Ptr);
       uint32_t Line =
           support::endian::readNext<uint32_t, llvm::endianness::little>(Ptr);
-      Record.Locations.push_back({SampledStrings[FileNameIndex], Line});
+      Record.Locations.push_back({Strings[FileNameIndex], Line});
     }
   }
   return Error::success();

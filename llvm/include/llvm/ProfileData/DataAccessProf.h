@@ -237,18 +237,14 @@ private:
 
   /// Deserialize the symbol strings from \p Ptr and increment \p Ptr to the
   /// start of the next payload.
-  /// If \p SampledStrings is provided, the sampled symbol and file names are
-  /// appended to it instead of being recorded in StrToIndexMap.
-  Error deserializeSymbolsAndFilenames(
-      const unsigned char *&Ptr, const uint64_t NumSampledSymbols,
-      const uint64_t NumColdKnownSymbols, DataAccessProfFilter Filter,
-      SmallVectorImpl<StringRef> *SampledStrings);
+  Error deserializeSymbolsAndFilenames(const unsigned char *&Ptr,
+                                       const uint64_t NumSampledSymbols,
+                                       const uint64_t NumColdKnownSymbols,
+                                       DataAccessProfFilter Filter);
 
   /// Decode the records and increment \p Ptr to the start of the next
-  /// payload. \p SampledStrings resolves the symbol and file name indices used
-  /// by the records.
-  Error deserializeRecords(const unsigned char *&Ptr,
-                           ArrayRef<StringRef> SampledStrings);
+  /// payload.
+  Error deserializeRecords(const unsigned char *&Ptr);
 
   /// A helper function to compute a storage index for \p SymbolID.
   uint64_t getEncodedIndex(const SymbolHandleRef SymbolID) const;

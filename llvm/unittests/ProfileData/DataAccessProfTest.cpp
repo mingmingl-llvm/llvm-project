@@ -188,10 +188,9 @@ TEST(MemProf, DataAccessProfile) {
     EXPECT_FALSE(filteredData.deserialize(p, Filter));
     EXPECT_TRUE(filteredData.isFiltered());
 
-    // Only the sampled symbols themselves are interned; file names and
-    // known-cold names are not.
-    EXPECT_THAT(filteredData.getStrings(),
-                ElementsAre("foo", "bar.__uniq.321"));
+    EXPECT_THAT(
+        filteredData.getStrings(),
+        ElementsAre("foo", "sym2", "bar.__uniq.321", "file2", "sym1", "file1"));
     EXPECT_THAT(filteredData.getKnownColdSymbols(), ElementsAre("sym1"));
     EXPECT_THAT(filteredData.getKnownColdHashes(), ElementsAre(678));
 
