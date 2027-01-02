@@ -14,7 +14,6 @@
 
 #include "llvm/Transforms/Instrumentation/MemProfUse.h"
 #include "InstrumentationOptions.h"
-#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/Statistic.h"
@@ -241,8 +240,7 @@ namespace {
 // lookups return exactly the same answers as unfiltered ones.
 class DataAccessProfQueryKeys {
 public:
-  DataAccessProfQueryKeys(Module &M, bool AnnotateStaticData)
-      : Shape(NumShapeBuckets) {
+  DataAccessProfQueryKeys(Module &M, bool AnnotateStaticData) {
     if (!AnnotateStaticData)
       return;
     const bool AnnotateStringLiterals =
@@ -257,31 +255,18 @@ public:
         continue;
       }
       Names.insert(Name);
-      Shape.set(shapeOf(Name));
     }
   }
 
   bool operator()(memprof::SymbolHandleRef Sym) const {
     if (const auto *Hash = std::get_if<uint64_t>(&Sym))
       return StrHashes.contains(*Hash);
-    StringRef Name = std::get<StringRef>(Sym);
-    // Most profile names differ from every module name already in length or
-    // trailing bytes; reject those without hashing them.
-    return Shape.test(shapeOf(Name)) && Names.contains(Name);
+    return Names.contains(std::get<StringRef>(Sym));
   }
 
 private:
-  static constexpr unsigned NumShapeBuckets = 1u << 16;
-  static unsigned shapeOf(StringRef S) {
-    unsigned Len = S.size();
-    unsigned Last = Len ? static_cast<unsigned char>(S.back()) : 0;
-    unsigned Prev = Len > 1 ? static_cast<unsigned char>(S[Len - 2]) : 0;
-    return (Len * 7919u + Last * 131u + Prev) & (NumShapeBuckets - 1);
-  }
-
   DenseSet<StringRef> Names;
   DenseSet<uint64_t> StrHashes;
-  BitVector Shape;
 };
 } // namespace
 

@@ -707,25 +707,18 @@ private:
   unsigned RadixTreeSize = 0;
   /// The data access profiles, deserialized from binary data.
   std::unique_ptr<memprof::DataAccessProfData> DataAccessProfileData;
-  /// Optional filter applied when deserializing the data access profiles; see
-  /// memprof::DataAccessProfFilter. Only consulted during `deserialize`.
-  memprof::DataAccessProfFilter DataAccessProfFilter = nullptr;
 
   Error deserializeRadixTreeBased(const unsigned char *Start,
                                   const unsigned char *Ptr,
-                                  memprof::IndexedVersion Version);
+                                  memprof::IndexedVersion Version,
+                                  memprof::DataAccessProfFilter Filter);
 
 public:
   IndexedMemProfReader() = default;
 
   LLVM_ABI Error deserialize(const unsigned char *Start,
-                             uint64_t MemProfOffset);
-
-  /// Restrict which known-cold data access profile entries are materialized
-  /// by the next call to `deserialize`. \p Filter must outlive that call.
-  void setDataAccessProfFilter(memprof::DataAccessProfFilter Filter) {
-    DataAccessProfFilter = Filter;
-  }
+                             uint64_t MemProfOffset,
+                             memprof::DataAccessProfFilter Filter = nullptr);
 
   LLVM_ABI Expected<memprof::MemProfRecord>
   getMemProfRecord(const uint64_t FuncNameHash) const;
@@ -822,7 +815,8 @@ public:
   static bool hasFormat(const MemoryBuffer &DataBuffer);
 
   /// Read the file header.
-  Error readHeader() override;
+  Error readHeader() override { return readHeader(nullptr); }
+  Error readHeader(memprof::DataAccessProfFilter DataAccessProfFilter);
   /// Read a single record.
   Error readNextRecord(NamedInstrProfRecord &Record) override;
 

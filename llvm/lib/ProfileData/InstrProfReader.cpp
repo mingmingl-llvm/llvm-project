@@ -234,12 +234,8 @@ IndexedInstrProfReader::create(
   auto Result = std::make_unique<IndexedInstrProfReader>(
       std::move(Buffer), std::move(RemappingBuffer));
 
-  // Initialize the reader and return the result. The filter is only valid
-  // for the duration of this call, so detach it again afterwards.
-  Result->MemProfReader.setDataAccessProfFilter(DataAccessProfFilter);
-  Error E = initializeReader(*Result);
-  Result->MemProfReader.setDataAccessProfFilter(nullptr);
-  if (E)
+  // Initialize the reader and return the result.
+  if (Error E = Result->readHeader(DataAccessProfFilter))
     return std::move(E);
 
   return std::move(Result);
@@ -1388,7 +1384,8 @@ IndexedInstrProfReader::readSummary(IndexedInstrProf::ProfVersion Version,
   }
 }
 
-Error IndexedInstrProfReader::readHeader() {
+Error IndexedInstrProfReader::readHeader(
+    memprof::DataAccessProfFilter DataAccessProfFilter) {
   using namespace support;
 
   const unsigned char *Start =
@@ -1423,7 +1420,8 @@ Error IndexedInstrProfReader::readHeader() {
   // version is higher than 8 (when it was introduced).
   if (Header->getIndexedProfileVersion() >= 8 &&
       Header->Version & VARIANT_MASK_MEMPROF) {
-    if (Error E = MemProfReader.deserialize(Start, Header->MemProfOffset))
+    if (Error E = MemProfReader.deserialize(Start, Header->MemProfOffset,
+                                            DataAccessProfFilter))
       return E;
   }
 

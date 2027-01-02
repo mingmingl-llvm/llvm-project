@@ -145,11 +145,9 @@ struct YamlDataAccessProfData {
   }
 };
 
-/// Filter while deserializing a data access profile (typically when compiling
-/// one module) to speed up compilation.
-/// A profile typically consists of hundreds of thousands of known-cold names
-/// and string-literal hashes. Returns true if `isKnownColdSymbol` may be
-/// queried with this symbol name (uncanonicalized) or string literal hash.
+/// Returns true if the module contains the symbol or the hash of the string
+/// literal. This filter allows the compiler to skip records that are not
+/// relevant for the current module to speed up the compilation process.
 using DataAccessProfFilter = function_ref<bool(SymbolHandleRef)>;
 
 /// Encapsulates the data access profile data and the methods to operate on
@@ -167,9 +165,8 @@ public:
   LLVM_ABI Error serialize(raw_ostream &OS) const;
 
   /// Deserialize this class from the given buffer. If \p Filter is provided,
-  /// known-cold symbols and string hashes rejected by it are dropped (see
-  /// DataAccessProfFilter); the resulting object is lookup-only and must not
-  /// be serialized, merged or converted to YAML.
+  /// known cold symbols and string hashes are limited to those that pass the
+  /// filter.
   LLVM_ABI Error deserialize(const unsigned char *&Ptr,
                              DataAccessProfFilter Filter = nullptr);
 
@@ -226,8 +223,6 @@ public:
   ArrayRef<uint64_t> getKnownColdHashes() const {
     return KnownColdHashes.getArrayRef();
   }
-  /// Number of known-cold symbols / string hashes in the profile, including
-  /// any that were dropped by a deserialization filter.
   size_t getNumKnownColdSymbols() const {
     return KnownColdSymbols.size() + NumFilteredColdSymbols;
   }
@@ -289,7 +284,6 @@ private:
   llvm::SetVector<uint64_t> KnownColdHashes;
   llvm::SetVector<StringRef> KnownColdSymbols;
 
-  // Bookkeeping for filtered deserialization (see DataAccessProfFilter).
   bool Filtered = false;
   size_t NumFilteredColdSymbols = 0;
   size_t NumFilteredColdHashes = 0;
