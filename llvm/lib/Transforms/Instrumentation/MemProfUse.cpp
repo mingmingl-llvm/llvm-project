@@ -249,13 +249,12 @@ public:
         shouldAnnotateStringLiteralSectionPrefix(M.getContext());
     for (const GlobalVariable &GVar : M.globals()) {
       StringRef Name = GVar.getName();
-      if (Name.starts_with(".str")) {
-        if (AnnotateStringLiterals)
-          if (std::optional<uint64_t> Hash = getStringContentHash(GVar))
-            StrHashes.insert(*Hash);
-      } else {
+      if (!Name.starts_with(".str")) {
         Names.insert(Name);
         Shape.set(shapeOf(Name));
+      } else if (AnnotateStringLiterals) {
+        if (std::optional<uint64_t> Hash = getStringContentHash(GVar))
+          StrHashes.insert(*Hash);
       }
     }
   }
