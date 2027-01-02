@@ -191,9 +191,7 @@ Error DataAccessProfData::deserialize(const unsigned char *&Ptr,
       ++NumFilteredColdHashes;
   }
 
-  if (Filter)
-    return deserializeRecords(Ptr, SampledStrings);
-  return deserializeRecords(Ptr, Strings);
+  return deserializeRecords(Ptr, Filter ? SampledStrings : Strings);
 }
 
 Error DataAccessProfData::serializeSymbolsAndFilenames(raw_ostream &OS) const {
