@@ -856,7 +856,10 @@ PreservedAnalyses MemProfUsePass::run(Module &M, ModuleAnalysisManager &AM) {
 
   LLVM_DEBUG(dbgs() << "Read in memory profile:\n");
   auto &Ctx = M.getContext();
-  auto ReaderOrErr = IndexedInstrProfReader::create(MemoryProfileFileName, *FS);
+  const bool ReadDataAccessProfile =
+      Opts.memprof_annotate_static_data_prefix && !M.globals().empty();
+  auto ReaderOrErr = IndexedInstrProfReader::create(
+      MemoryProfileFileName, *FS, /*RemappingPath=*/"", ReadDataAccessProfile);
   if (Error E = ReaderOrErr.takeError()) {
     handleAllErrors(std::move(E), [&](const ErrorInfoBase &EI) {
       Ctx.diagnose(

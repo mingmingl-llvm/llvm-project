@@ -201,7 +201,8 @@ Expected<std::unique_ptr<InstrProfReader>> InstrProfReader::create(
 
 Expected<std::unique_ptr<IndexedInstrProfReader>>
 IndexedInstrProfReader::create(const Twine &Path, vfs::FileSystem &FS,
-                               const Twine &RemappingPath) {
+                               const Twine &RemappingPath,
+                               bool ReadDataAccessProfile) {
   // Set up the buffer to read.
   auto BufferOrError = setupMemoryBuffer(Path, FS);
   if (Error E = BufferOrError.takeError())
@@ -218,12 +219,14 @@ IndexedInstrProfReader::create(const Twine &Path, vfs::FileSystem &FS,
   }
 
   return IndexedInstrProfReader::create(std::move(BufferOrError.get()),
-                                        std::move(RemappingBuffer));
+                                        std::move(RemappingBuffer),
+                                        ReadDataAccessProfile);
 }
 
 Expected<std::unique_ptr<IndexedInstrProfReader>>
 IndexedInstrProfReader::create(std::unique_ptr<MemoryBuffer> Buffer,
-                               std::unique_ptr<MemoryBuffer> RemappingBuffer) {
+                               std::unique_ptr<MemoryBuffer> RemappingBuffer,
+                               bool ReadDataAccessProfile) {
   // Create the reader.
   if (!IndexedInstrProfReader::hasFormat(*Buffer))
     return make_error<InstrProfError>(instrprof_error::bad_magic);
@@ -231,7 +234,7 @@ IndexedInstrProfReader::create(std::unique_ptr<MemoryBuffer> Buffer,
       std::move(Buffer), std::move(RemappingBuffer));
 
   // Initialize the reader and return the result.
-  if (Error E = initializeReader(*Result))
+  if (Error E = Result->readHeader(ReadDataAccessProfile))
     return std::move(E);
 
   return std::move(Result);
@@ -1380,7 +1383,7 @@ IndexedInstrProfReader::readSummary(IndexedInstrProf::ProfVersion Version,
   }
 }
 
-Error IndexedInstrProfReader::readHeader() {
+Error IndexedInstrProfReader::readHeader(bool ReadDataAccessProfile) {
   using namespace support;
 
   const unsigned char *Start =
@@ -1415,7 +1418,8 @@ Error IndexedInstrProfReader::readHeader() {
   // version is higher than 8 (when it was introduced).
   if (Header->getIndexedProfileVersion() >= 8 &&
       Header->Version & VARIANT_MASK_MEMPROF) {
-    if (Error E = MemProfReader.deserialize(Start, Header->MemProfOffset))
+    if (Error E = MemProfReader.deserialize(Start, Header->MemProfOffset,
+                                            ReadDataAccessProfile))
       return E;
   }
 
