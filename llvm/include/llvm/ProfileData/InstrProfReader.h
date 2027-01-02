@@ -769,6 +769,8 @@ private:
   const unsigned char *readSummary(IndexedInstrProf::ProfVersion Version,
                                    const unsigned char *Cur, bool UseCS);
 
+  Error readHeader(memprof::DataAccessProfFilter DataAccessProfFilter);
+
 public:
   IndexedInstrProfReader(
       std::unique_ptr<MemoryBuffer> DataBuffer,
@@ -816,7 +818,6 @@ public:
 
   /// Read the file header.
   Error readHeader() override { return readHeader(nullptr); }
-  Error readHeader(memprof::DataAccessProfFilter DataAccessProfFilter);
   /// Read a single record.
   Error readNextRecord(NamedInstrProfRecord &Record) override;
 
