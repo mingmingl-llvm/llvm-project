@@ -330,17 +330,17 @@ Error DataAccessProfData::deserializeSymbolsAndFilenames(
   uint64_t StringCnt = 0;
   std::function<Error(StringRef)> addName = [&](StringRef Name) {
     if (StringCnt < NumSampledSymbols) {
-      if (SampledStrings) {
+      ++StringCnt;
+      if (Filter)
         SampledStrings->push_back(Name);
-      } else if (StrToIndexMap.try_emplace(Name, Strings.size()).second) {
+      else if (StrToIndexMap.try_emplace(Name, Strings.size()).second)
         Strings.push_back(Name);
-      }
-    } else if (!Filter || Filter(Name)) {
-      KnownColdSymbols.insert(Name);
-    } else {
-      ++NumFilteredColdSymbols;
+      return Error::success();
     }
-    ++StringCnt;
+    if (!Filter || Filter(Name))
+      KnownColdSymbols.insert(Name);
+    else
+      ++NumFilteredColdSymbols;
     return Error::success();
   };
   if (Error E = readAndDecodeStrings(StringRef((const char *)Ptr, Len), addName,
