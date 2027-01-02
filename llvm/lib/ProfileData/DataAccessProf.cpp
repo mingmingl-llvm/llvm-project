@@ -314,14 +314,14 @@ Error DataAccessProfData::deserializeSymbolsAndFilenames(
   // Size the tables up front. Note `Strings` and `KnownColdSymbols` are
   // insertion-ordered, so their iteration order does not depend on the
   // reserved capacity.
-  if (SampledStrings) {
+  assert(static_cast<bool>(Filter) == (SampledStrings != nullptr));
+  if (Filter) {
     SampledStrings->reserve(NumSampledSymbols);
   } else {
     StrToIndexMap.reserve(StrToIndexMap.size() + NumSampledSymbols);
     Strings.reserve(Strings.size() + NumSampledSymbols);
-  }
-  if (!Filter)
     KnownColdSymbols.reserve(KnownColdSymbols.size() + NumColdKnownSymbols);
+  }
 
   // The first NumSampledSymbols strings are symbols with samples, and next
   // NumColdKnownSymbols strings are known cold symbols. Sampled symbols are
