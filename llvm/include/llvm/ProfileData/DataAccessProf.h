@@ -21,6 +21,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseMapInfoVariant.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -144,6 +145,13 @@ struct YamlDataAccessProfData {
   }
 };
 
+/// Filter while deserializing a data access profile (typically when compiling
+/// one module) to speed up compilation.
+/// A profile typically consists of hundreds of thousands of known-cold names
+/// and string-literal hashes. Returns true if `isKnownColdSymbol` may be
+/// queried with this symbol name (uncanonicalized) or string literal hash.
+using DataAccessProfFilter = function_ref<bool(SymbolHandleRef)>;
+
 /// Encapsulates the data access profile data and the methods to operate on
 /// it. This class provides profile look-up, serialization and
 /// deserialization.
@@ -158,8 +166,12 @@ public:
   /// - Records.
   LLVM_ABI Error serialize(raw_ostream &OS) const;
 
-  /// Deserialize this class from the given buffer.
-  LLVM_ABI Error deserialize(const unsigned char *&Ptr);
+  /// Deserialize this class from the given buffer. If \p Filter is provided,
+  /// known-cold symbols and string hashes rejected by it are dropped (see
+  /// DataAccessProfFilter); the resulting object is lookup-only and must not
+  /// be serialized, merged or converted to YAML.
+  LLVM_ABI Error deserialize(const unsigned char *&Ptr,
+                             DataAccessProfFilter Filter = nullptr);
 
   /// Convert to a sorted YAML representation.
   LLVM_ABI YamlDataAccessProfData toYaml() const;
@@ -214,6 +226,17 @@ public:
   ArrayRef<uint64_t> getKnownColdHashes() const {
     return KnownColdHashes.getArrayRef();
   }
+  /// Number of known-cold symbols / string hashes in the profile, including
+  /// any that were dropped by a deserialization filter.
+  size_t getNumKnownColdSymbols() const {
+    return KnownColdSymbols.size() + NumFilteredColdSymbols;
+  }
+  size_t getNumKnownColdHashes() const {
+    return KnownColdHashes.size() + NumFilteredColdHashes;
+  }
+  /// True if this object was deserialized with a filter and therefore only
+  /// supports lookups.
+  bool isFiltered() const { return Filtered; }
   [[nodiscard]] bool empty() const {
     return Records.empty() && KnownColdSymbols.empty() &&
            KnownColdHashes.empty();
@@ -225,13 +248,18 @@ private:
 
   /// Deserialize the symbol strings from \p Ptr and increment \p Ptr to the
   /// start of the next payload.
-  Error deserializeSymbolsAndFilenames(const unsigned char *&Ptr,
-                                       const uint64_t NumSampledSymbols,
-                                       const uint64_t NumColdKnownSymbols);
+  /// If \p SampledStrings is provided, the sampled symbol and file names are
+  /// appended to it instead of being recorded in StrToIndexMap.
+  Error deserializeSymbolsAndFilenames(
+      const unsigned char *&Ptr, const uint64_t NumSampledSymbols,
+      const uint64_t NumColdKnownSymbols, DataAccessProfFilter Filter,
+      SmallVectorImpl<StringRef> *SampledStrings);
 
   /// Decode the records and increment \p Ptr to the start of the next
-  /// payload.
-  Error deserializeRecords(const unsigned char *&Ptr);
+  /// payload. \p SampledStrings resolves the symbol and file name indices used
+  /// by the records.
+  Error deserializeRecords(const unsigned char *&Ptr,
+                           ArrayRef<StringRef> SampledStrings);
 
   /// A helper function to compute a storage index for \p SymbolID.
   uint64_t getEncodedIndex(const SymbolHandleRef SymbolID) const;
@@ -260,6 +288,11 @@ private:
   // profiles stay deterministic.
   llvm::SetVector<uint64_t> KnownColdHashes;
   llvm::SetVector<StringRef> KnownColdSymbols;
+
+  // Bookkeeping for filtered deserialization (see DataAccessProfFilter).
+  bool Filtered = false;
+  size_t NumFilteredColdSymbols = 0;
+  size_t NumFilteredColdHashes = 0;
 };
 
 } // namespace memprof
