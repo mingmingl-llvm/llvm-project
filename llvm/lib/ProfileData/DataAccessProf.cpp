@@ -187,8 +187,6 @@ Error DataAccessProfData::deserialize(const unsigned char *&Ptr,
         support::endian::readNext<uint64_t, llvm::endianness::little>(Ptr);
     if (!Filter || Filter(Hash))
       KnownColdHashes.insert(Hash);
-    else
-      ++NumFilteredColdHashes;
   }
 
   return deserializeRecords(Ptr, Filter ? SampledStrings : Strings);
@@ -337,8 +335,6 @@ Error DataAccessProfData::deserializeSymbolsAndFilenames(
     }
     if (!Filter || Filter(Name))
       KnownColdSymbols.insert(Name);
-    else
-      ++NumFilteredColdSymbols;
     return Error::success();
   };
   if (Error E = readAndDecodeStrings(StringRef((const char *)Ptr, Len), addName,

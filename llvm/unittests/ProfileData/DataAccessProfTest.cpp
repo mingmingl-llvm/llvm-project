@@ -171,8 +171,8 @@ TEST(MemProf, DataAccessProfile) {
   }
 
   // Tests filtered de-serialization: known-cold entries rejected by the filter
-  // are dropped, everything else (in particular the sampled symbol table the
-  // records index into) is unchanged, and the totals remain available.
+  // are dropped, while everything else (in particular the sampled symbol table
+  // the records index into) is unchanged.
   {
     std::string serializedData;
     llvm::raw_string_ostream OS(serializedData);
@@ -194,8 +194,6 @@ TEST(MemProf, DataAccessProfile) {
                 ElementsAre("foo", "bar.__uniq.321"));
     EXPECT_THAT(filteredData.getKnownColdSymbols(), ElementsAre("sym1"));
     EXPECT_THAT(filteredData.getKnownColdHashes(), ElementsAre(678));
-    EXPECT_EQ(filteredData.getNumKnownColdSymbols(), 2u);
-    EXPECT_EQ(filteredData.getNumKnownColdHashes(), 2u);
 
     EXPECT_TRUE(filteredData.isKnownColdSymbol("sym1"));
     EXPECT_TRUE(filteredData.isKnownColdSymbol((uint64_t)678));

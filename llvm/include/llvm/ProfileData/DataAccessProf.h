@@ -223,12 +223,6 @@ public:
   ArrayRef<uint64_t> getKnownColdHashes() const {
     return KnownColdHashes.getArrayRef();
   }
-  size_t getNumKnownColdSymbols() const {
-    return KnownColdSymbols.size() + NumFilteredColdSymbols;
-  }
-  size_t getNumKnownColdHashes() const {
-    return KnownColdHashes.size() + NumFilteredColdHashes;
-  }
   /// True if this object was deserialized with a filter and therefore only
   /// supports lookups.
   bool isFiltered() const { return Filtered; }
@@ -285,8 +279,6 @@ private:
   llvm::SetVector<StringRef> KnownColdSymbols;
 
   bool Filtered = false;
-  size_t NumFilteredColdSymbols = 0;
-  size_t NumFilteredColdHashes = 0;
 };
 
 } // namespace memprof
